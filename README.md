@@ -120,7 +120,7 @@ StepSecurity hosts and operates the registry. There is no registry infrastructur
 
 ### Enable package protection
 
-The setup below enables the Secure Registry community tier. Enterprise integration through `secure-registry: true` is not yet available.
+The setup below works on both tiers. On the Enterprise tier, Secure Registry applies your organization's settings, and it can also be enabled from a Harden-Runner policy (`use-policy-store: true` with `api-key`, or `policy`) without adding `secure-registry: true` to the workflow.
 
 Add `secure-registry: true` to your Harden-Runner step and keep it first in the job:
 
