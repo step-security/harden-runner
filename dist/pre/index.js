@@ -85451,7 +85451,7 @@ function fetchPolicyFromStore(owner, repo, apiKey, workflow, runId, correlationI
             catch (e) {
                 // 404 means policy not found — don't retry, return null
                 if (e instanceof HttpStatusError && e.statusCode === 404) {
-                    return null;
+                    return { policy: null, secureRegistry: false, policyName: "" };
                 }
                 err = e;
                 if (retry < 2)
@@ -85465,11 +85465,21 @@ function fetchPolicyFromStore(owner, repo, apiKey, workflow, runId, correlationI
             }
             throw error;
         }
+        const secureRegistry = secureRegistryEnabled(result);
+        const policyName = (result === null || result === void 0 ? void 0 : result.policy_name) || "";
+        // No policy matched (the API answers 200 with empty fields), or the policy
+        // sets no egress rules. Unchanged by secure-registry, so the egress
+        // fallback stays the same.
         if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0))) {
-            return null;
+            return { policy: null, secureRegistry, policyName };
         }
-        return result;
+        return { policy: result, secureRegistry, policyName };
     });
+}
+// Whether a policy response says the policy enables secure-registry.
+function secureRegistryEnabled(policy) {
+    var _a;
+    return ((_a = policy === null || policy === void 0 ? void 0 : policy.secure_registry) === null || _a === void 0 ? void 0 : _a.enabled) === true;
 }
 function getJsonWithTimeout(url, headers) {
     return policy_utils_awaiter(this, void 0, void 0, function* () {
@@ -86103,6 +86113,18 @@ function secureRegistryInput(raw) {
     }
     return value;
 }
+// The config to send to the session API, or undefined when no session is
+// wanted. A session is created when the input turns secure-registry on, or
+// when the job's Harden-Runner policy enables it. Without a usable input the
+// config is empty and the policy decides, so `false` cannot turn off a
+// policy.
+function sessionConfig(raw, policyEnabled) {
+    const input = secureRegistryInput(raw);
+    if (input !== undefined) {
+        return input;
+    }
+    return policyEnabled ? "" : undefined;
+}
 // GitHub gives fork pull_request runs no OIDC token even with id-token: write.
 function missingTokenReason(eventName, payload) {
     var _a, _b, _c, _d;
@@ -86279,12 +86301,16 @@ function npmPreflight(env, homeDir, globalConfigPath = npmGlobalConfigPath) {
 function errorCode(body) {
     return body === null || body === void 0 ? void 0 : body.code;
 }
-function postSession(request) {
+function postSession(request, apiKey) {
     return secure_registry_awaiter(this, void 0, void 0, function* () {
         var _a;
+        const headers = { "content-type": "application/json" };
+        if (apiKey) {
+            headers.authorization = `vm-api-key ${apiKey}`;
+        }
         const resp = yield fetch(`${configs_STEPSECURITY_API_URL}/secure-registry/sessions`, {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers,
             body: JSON.stringify(request),
             signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
         });
@@ -86303,7 +86329,8 @@ function postSession(request) {
     });
 }
 // The request body. The correlation ID is sent only when it is a UUID, and
-// the key only next to it.
+// the one-time key only next to it. With the API key, the key travels in the
+// Authorization header, never in the body.
 function sessionBody(config, auth, job) {
     const body = { config };
     const correlationId = job.correlationId && UUID.test(job.correlationId) ? job.correlationId : undefined;
@@ -86325,7 +86352,8 @@ function sessionBody(config, auth, job) {
 // expired token is retried once with a fresh one; nothing else is retried.
 function createSession(config_1, auth_1) {
     return secure_registry_awaiter(this, arguments, void 0, function* (config, auth, job = {}) {
-        let result = yield postSession(sessionBody(config, auth, job));
+        const apiKey = auth.kind === "api_key" ? auth.apiKey : undefined;
+        let result = yield postSession(sessionBody(config, auth, job), apiKey);
         if (auth.kind === "oidc" && result.status === 401 && errorCode(result.body) === "oidc_expired") {
             lib_core.info("secure-registry: OIDC token expired before the session was created, retrying with a new token");
             const retry = Object.assign(Object.assign({}, auth), { idToken: yield auth.refreshIDToken() });
@@ -86350,7 +86378,14 @@ function describeSessionFailure(result) {
             return { level: "notice", message: `this run is not eligible (${err.reason || "no reason given"})` };
         case "enterprise_not_supported":
             return { level: "notice", message: "not yet available for organizations with a StepSecurity subscription" };
+        case "api_key_invalid":
+            return {
+                level: "warning",
+                message: "the api-key does not belong to the StepSecurity tenant of this repository's owner",
+            };
         case "id_token_required":
+            // Older session APIs only; enterprise jobs without OIDC now use
+            // declared claims or the API key.
             return {
                 level: "notice",
                 message: 'organizations with a StepSecurity subscription need a verified job identity, add "permissions: id-token: write" to this job',
@@ -86368,9 +86403,14 @@ function describeSessionFailure(result) {
         case "unavailable":
             return { level: "warning", message: "the session API is unavailable" };
         default:
+            // The server's error text can say why a claim or key was refused, so
+            // it goes to the debug log only.
+            if (err.error) {
+                lib_core.debug(`secure-registry: session API error: ${err.error}`);
+            }
             return {
                 level: "warning",
-                message: `session request failed with HTTP ${result.status}${err.code ? ` (${err.code}: ${err.error})` : ""}`,
+                message: `session request failed (HTTP ${result.status}${err.code ? `, ${err.code}` : ""})`,
             };
     }
 }
@@ -86385,28 +86425,42 @@ function saveState(name, value) {
         encoding: "utf8",
     });
 }
-// Never logs the token: it is masked before this runs and is not part of
-// any field printed here.
+// Which settings the session applied: the attached policy's, or, without
+// one, the tenant's. Community sessions have neither.
+function appliedPolicy(session) {
+    if (session.policy_name) {
+        return session.policy_name;
+    }
+    return session.edition === "enterprise" ? "none (tenant settings)" : undefined;
+}
+// Job logs are readable by anyone who can read the repository, so the
+// session details are debug output only. The server's notices are written
+// for the workflow author and stay visible. Never logs the token: it is
+// masked before this runs and is not part of any field printed here.
 function printSession(session) {
     var _a, _b, _c;
-    lib_core.startGroup("secure-registry session");
-    lib_core.info(`edition: ${session.edition}`);
+    lib_core.debug(`secure-registry: edition: ${session.edition}`);
+    const policy = appliedPolicy(session);
+    if (policy) {
+        lib_core.debug(`secure-registry: policy: ${policy}`);
+    }
     if (session.binding) {
-        lib_core.info(`binding: ${session.binding}`);
+        lib_core.debug(`secure-registry: binding: ${session.binding}`);
     }
     if (session.expires_at) {
-        lib_core.info(`expires at: ${new Date(session.expires_at * 1000).toISOString()}`);
+        lib_core.debug(`secure-registry: expires at: ${new Date(session.expires_at * 1000).toISOString()}`);
     }
-    lib_core.info(`registries: ${JSON.stringify((_a = session.registries) !== null && _a !== void 0 ? _a : {})}`);
-    lib_core.info(`resolved config:\n${JSON.stringify((_b = session.config) !== null && _b !== void 0 ? _b : {}, null, 2)}`);
-    lib_core.endGroup();
+    lib_core.debug(`secure-registry: registries: ${JSON.stringify((_a = session.registries) !== null && _a !== void 0 ? _a : {})}`);
+    lib_core.debug(`secure-registry: resolved config: ${JSON.stringify((_b = session.config) !== null && _b !== void 0 ? _b : {})}`);
     for (const notice of (_c = session.notices) !== null && _c !== void 0 ? _c : []) {
         lib_core.notice(`secure-registry: ${notice.message}${notice.path ? ` (${notice.path})` : ""}`);
     }
 }
 // Uses the job's OIDC token when there is one. Without it (no id-token: write,
-// or a fork pull_request run), sends the job identity as declared claims.
-function sessionAuth() {
+// or a fork pull_request run), sends the job identity as declared claims,
+// proven by the tenant's API key when the job has one and a correlation ID
+// to tie the session to, and otherwise bound by the one-time key.
+function sessionAuth(job) {
     return secure_registry_awaiter(this, void 0, void 0, function* () {
         const getIDToken = () => lib_core.getIDToken(SECURE_REGISTRY_AUDIENCE);
         let reason;
@@ -86427,6 +86481,12 @@ function sessionAuth() {
                 ok: false,
                 reason: `${reason}, and the job identity is incomplete (${declared.reason})`,
             };
+        }
+        // The server ties an API-key session to the job only through the
+        // correlation ID, so the key is used only when there is one.
+        if (job.apiKey && job.correlationId && UUID.test(job.correlationId)) {
+            lib_core.debug(`secure-registry: ${reason}, using the api-key`);
+            return { ok: true, auth: { kind: "api_key", apiKey: job.apiKey, claims: declared.claims } };
         }
         lib_core.debug(`secure-registry: ${reason}, using declared claims; add "permissions: id-token: write" for verified attribution`);
         return { ok: true, auth: { kind: "declared", claims: declared.claims } };
@@ -86449,7 +86509,7 @@ function configureNpm(config, job) {
             skipNotice(preflight.reason);
             return {};
         }
-        const auth = yield sessionAuth();
+        const auth = yield sessionAuth(job);
         if (auth.ok === false) {
             skipNotice(auth.reason);
             return {};
@@ -86470,6 +86530,15 @@ function configureNpm(config, job) {
             lib_core.setSecret(session.token);
         }
         printSession(session);
+        if (job.requestedPolicy && session.edition === "enterprise" && session.policy_name !== job.requestedPolicy) {
+            // The session API applies the policy attached to this workflow, which
+            // the `policy` input does not choose. Policy names stay out of the
+            // visible log; the applied one is in the debug output above.
+            const source = session.policy_name
+                ? "the policy attached to this workflow"
+                : "the tenant settings, as no policy with secure-registry enabled is attached to this workflow";
+            lib_core.notice(`secure-registry: settings come from ${source}, not from the policy named in the policy input`);
+        }
         if (!session.token) {
             if (result.status === 201) {
                 skipWarning("the session API returned no token");
@@ -86482,7 +86551,10 @@ function configureNpm(config, job) {
         // Saved before anything else can fail, so the post step can always revoke.
         saveState("srToken", session.token);
         if (session.binding === "none") {
-            lib_core.notice('secure-registry: this job is not linked to run insights, so the packages it installs will not appear there. Add "permissions: id-token: write" to this job to link it.');
+            const fix = session.edition === "enterprise"
+                ? 'Add "permissions: id-token: write" to this job, or set "api-key" with "use-policy-store: true" on the Harden-Runner step.'
+                : 'Add "permissions: id-token: write" to this job to link it.';
+            lib_core.notice(`secure-registry: this job is not linked to run insights, so held and blocked packages are not listed. ${fix}`);
         }
         for (const ecosystem of Object.keys((_b = session.registries) !== null && _b !== void 0 ? _b : {})) {
             if (ecosystem !== "npm") {
@@ -86542,13 +86614,18 @@ function configureNpm(config, job) {
 }
 // Points npm at secure-registry for the rest of the job. Fails open: any
 // problem leaves npm on its default registry and never fails the job.
-// job carries the correlation ID and one-time key when /monitor has run;
-// the key is sent to the session API only and never logged or saved.
+// job carries the correlation ID and one-time key when /monitor has run, and
+// what the policy store said; the keys are sent to the session API only and
+// never logged or saved.
 function setupSecureRegistry() {
     return secure_registry_awaiter(this, arguments, void 0, function* (job = {}) {
-        const config = secureRegistryInput(lib_core.getInput("secure-registry"));
+        const input = lib_core.getInput("secure-registry");
+        const config = sessionConfig(input, job.policyEnabled === true);
         if (config === undefined) {
             return {};
+        }
+        if (secureRegistryInput(input) === undefined) {
+            lib_core.info("secure-registry: enabled by the Harden-Runner policy");
         }
         try {
             return yield configureNpm(config, job);
@@ -86742,6 +86819,10 @@ function resolveCacheHost() {
             lib_core.setSecret(confg.api_key);
         }
         let policyName = lib_core.getInput("policy");
+        // Whether the job's Harden-Runner policy enables secure-registry, and the
+        // policy the `policy` input named, if that is where it came from.
+        let policySecureRegistry = false;
+        let requestedPolicy = "";
         if (confg.use_policy_store) {
             console.log(`Fetching policy from policy store`);
             if (confg.api_key === "") {
@@ -86754,10 +86835,16 @@ function resolveCacheHost() {
                     const repoName = (process.env["GITHUB_REPOSITORY"] || "").split("/")[1] || "";
                     const workflowRef = process.env["GITHUB_WORKFLOW_REF"] || "";
                     const workflow = workflowRef.replace(/.*\.github\/workflows\//, "").replace(/@.*/, "");
-                    let result = yield fetchPolicyFromStore(policyOwner, repoName, confg.api_key, workflow, confg.run_id, confg.correlation_id);
+                    const stored = yield fetchPolicyFromStore(policyOwner, repoName, confg.api_key, workflow, confg.run_id, confg.correlation_id);
+                    policySecureRegistry = stored.secureRegistry;
+                    const result = stored.policy;
                     if (result !== null) {
                         lib_core.info(`Policy found: ${result.policy_name || "unnamed"}`);
                         confg = mergeConfigs(confg, result);
+                    }
+                    else if (stored.secureRegistry) {
+                        lib_core.info(`Policy found: ${stored.policyName || "unnamed"}. It sets no egress rules. Defaulting to audit mode.`);
+                        confg.egress_policy = "audit";
                     }
                     else {
                         lib_core.info("No policy found in policy store. Defaulting to audit mode.");
@@ -86784,6 +86871,8 @@ function resolveCacheHost() {
                 let idToken = yield lib_core.getIDToken();
                 let result = yield fetchPolicy(policyOwner, policyName, idToken);
                 confg = mergeConfigs(confg, result);
+                policySecureRegistry = secureRegistryEnabled(result);
+                requestedPolicy = policyName;
             }
             catch (err) {
                 lib_core.info(`[!] ${err}`);
@@ -86998,10 +87087,15 @@ function resolveCacheHost() {
         console.log(`Step Security Job Correlation ID: ${correlation_id}`);
         // After /monitor, so the session can carry the one-time key, and before
         // the agent config is built, so the registry host is in allowed-endpoints.
+        // Only this GitHub-hosted path follows the policy and uses the api-key;
+        // the paths that set up before /monitor follow the input only.
         if (secureRegistryAfterMonitor) {
             allowSecureRegistry(yield setupSecureRegistry({
                 correlationId: correlation_id,
                 oneTimeKey: confg.one_time_key,
+                policyEnabled: policySecureRegistry,
+                requestedPolicy,
+                apiKey: confg.api_key,
             }));
         }
         if (String(statusCode) === STATUS_HARDEN_RUNNER_UNAVAILABLE) {
