@@ -204,8 +204,6 @@ async function resolveCacheHost(): Promise<string | undefined> {
     }
 
     let policyName = core.getInput("policy");
-    // Whether the job's Harden-Runner policy enables secure-registry, and the
-    // policy the `policy` input named, if that is where it came from.
     let policySecureRegistry = false;
     let requestedPolicy = "";
     if (confg.use_policy_store) {
@@ -266,7 +264,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
         );
         confg = mergeConfigs(confg, result);
         policySecureRegistry = secureRegistryEnabled(result);
-        requestedPolicy = policyName;
+        requestedPolicy = policySecureRegistry ? policyName : "";
       } catch (err) {
         core.info(`[!] ${err}`);
         // Only fail the job if ID token is not available
@@ -537,8 +535,6 @@ async function resolveCacheHost(): Promise<string | undefined> {
 
     // After /monitor, so the session can carry the one-time key, and before
     // the agent config is built, so the registry host is in allowed-endpoints.
-    // Only this GitHub-hosted path follows the policy and uses the api-key;
-    // the paths that set up before /monitor follow the input only.
     if (secureRegistryAfterMonitor) {
       allowSecureRegistry(
         await setupSecureRegistry({

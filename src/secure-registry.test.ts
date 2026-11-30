@@ -268,7 +268,7 @@ describe("describeSessionFailure", () => {
     [403, { code: "not_eligible", reason: "runner" }, "notice", "GitHub-hosted runners only"],
     [403, { code: "enterprise_not_supported" }, "notice", "StepSecurity subscription"],
     [403, { code: "id_token_required" }, "notice", 'add "permissions: id-token: write" to this job'],
-    [403, { code: "api_key_invalid", error: "x" }, "warning", "the api-key does not belong to the StepSecurity tenant"],
+    [403, { code: "api_key_invalid", error: "x" }, "warning", "the api-key is not valid for this repository's owner"],
     [400, { code: "bad_request", error: "claims.check_run_id is required" }, "warning", "session request failed (HTTP 400, bad_request)"],
     [401, { code: "oidc_replayed" }, "warning", "rejected the OIDC token (oidc_replayed)"],
     [401, { code: "oidc_invalid" }, "warning", "rejected the OIDC token (oidc_invalid)"],
@@ -623,15 +623,7 @@ describe("setupSecureRegistry", () => {
       expect(visible()).not.toContain("org-sr");
     });
 
-    test("an enterprise session without a policy prints the tenant settings", async () => {
-      mockFetchSequence([created({ edition: "enterprise" })]);
-
-      await setupSecureRegistry({ correlationId: CORRELATION_ID });
-
-      expect(mockedCore.debug).toHaveBeenCalledWith("secure-registry: policy: none (tenant settings)");
-    });
-
-    test("a community session prints no policy", async () => {
+    test("a session without a policy logs no policy", async () => {
       mockFetchSequence([created()]);
 
       await setupSecureRegistry({ correlationId: CORRELATION_ID });
@@ -653,18 +645,18 @@ describe("setupSecureRegistry", () => {
       await setupSecureRegistry({ correlationId: CORRELATION_ID, policyEnabled: true, requestedPolicy: "team-sr" });
 
       expect(mockedCore.notice).toHaveBeenCalledWith(
-        "secure-registry: settings come from the policy attached to this workflow, not from the policy named in the policy input"
+        "secure-registry: the policy named in the policy input is not attached to this workflow, so its secure-registry settings were not applied"
       );
       expect(visible()).not.toMatch(/org-sr|team-sr/);
     });
 
-    test("a notice says when tenant settings apply instead of the policy the policy input named", async () => {
+    test("a notice says when no policy is attached but the policy input named one", async () => {
       mockFetchSequence([created({ edition: "enterprise" })]);
 
       await setupSecureRegistry({ correlationId: CORRELATION_ID, policyEnabled: true, requestedPolicy: "team-sr" });
 
       expect(mockedCore.notice).toHaveBeenCalledWith(
-        "secure-registry: settings come from the tenant settings, as no policy with secure-registry enabled is attached to this workflow, not from the policy named in the policy input"
+        "secure-registry: the policy named in the policy input is not attached to this workflow, so its secure-registry settings were not applied"
       );
     });
 
@@ -729,19 +721,19 @@ describe("setupSecureRegistry", () => {
       expect(await setupSecureRegistry(job)).toEqual({});
       expect(fetchCalls).toHaveLength(1);
       expect(mockedCore.warning).toHaveBeenCalledWith(
-        "secure-registry: the api-key does not belong to the StepSecurity tenant of this repository's owner. npm stays on the default registry."
+        "secure-registry: the api-key is not valid for this repository's owner. npm stays on the default registry."
       );
       expect(readState()).toEqual({});
       expect(fs.existsSync(npmrcPath())).toBe(false);
     });
 
-    test("an unbound enterprise session suggests the api-key", async () => {
+    test("an unbound session gets the same notice on every edition", async () => {
       mockFetchSequence([created({ edition: "enterprise", binding: "none" })]);
 
       await setupSecureRegistry({ correlationId: CORRELATION_ID, oneTimeKey: ONE_TIME_KEY, policyEnabled: true });
 
       expect(mockedCore.notice).toHaveBeenCalledWith(
-        'secure-registry: this job is not linked to run insights, so held and blocked packages are not listed. Add "permissions: id-token: write" to this job, or set "api-key" with "use-policy-store: true" on the Harden-Runner step.'
+        'secure-registry: this job is not linked to run insights, so held and blocked packages are not listed. Add "permissions: id-token: write" to this job to link it.'
       );
     });
   });

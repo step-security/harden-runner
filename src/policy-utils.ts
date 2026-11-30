@@ -96,9 +96,6 @@ export async function fetchPolicyFromStore(
 
   const secureRegistry = secureRegistryEnabled(result);
   const policyName = result?.policy_name || "";
-  // No policy matched (the API answers 200 with empty fields), or the policy
-  // sets no egress rules. Unchanged by secure-registry, so the egress
-  // fallback stays the same.
   if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0))) {
     return { policy: null, secureRegistry, policyName };
   }
@@ -106,7 +103,6 @@ export async function fetchPolicyFromStore(
   return { policy: result, secureRegistry, policyName };
 }
 
-// Whether a policy response says the policy enables secure-registry.
 export function secureRegistryEnabled(policy: PolicyResponse | null | undefined): boolean {
   return policy?.secure_registry?.enabled === true;
 }

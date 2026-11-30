@@ -215,8 +215,6 @@ export async function revokeToken(token: string): Promise<void> {
       headers: { authorization: `Bearer ${token}` },
       signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
     });
-    // Token state is debug output only: job logs are readable by anyone who
-    // can read the repository.
     if (resp.status === 204) {
       core.debug("secure-registry: run token revoked");
       return;
