@@ -1,4 +1,11 @@
-import { fetchPolicy, fetchPolicyFromStore, includeGHESServerEndpoint, mergeConfigs } from "./policy-utils";
+import {
+  fetchPolicy,
+  fetchPolicyFromStore,
+  hasEgressRules,
+  includeGHESServerEndpoint,
+  mergeConfigs,
+  namedPolicyEgressFallback,
+} from "./policy-utils";
 import { Configuration, PolicyResponse } from "./interfaces";
 import { STEPSECURITY_API_URL } from "./configs";
 
@@ -518,4 +525,35 @@ test("mergeConfigs handles remote policy without endpoint lists", () => {
   localConfig = mergeConfigs(localConfig, policyResponse);
   expect(localConfig.allowed_endpoints).toBe("");
   expect(localConfig.denied_endpoints).toBe("");
+});
+
+// ==================== named policy egress fallback ====================
+
+describe("hasEgressRules", () => {
+  test.each([
+    [{ egress_policy: "block" }, true],
+    [{ egress_policy: "audit", allowed_endpoints: [] }, true],
+    [{ egress_policy: "", allowed_endpoints: ["github.com:443"] }, true],
+    [{ egress_policy: "", allowed_endpoints: [] }, false],
+    [{}, false],
+  ])("%j -> %j", (policy, expected) => {
+    expect(hasEgressRules(policy)).toBe(expected);
+  });
+});
+
+describe("namedPolicyEgressFallback", () => {
+  test("a policy that only enables secure-registry falls back to audit", () => {
+    expect(
+      namedPolicyEgressFallback({ egress_policy: "", allowed_endpoints: [], secure_registry: { enabled: true } })
+    ).toBe(true);
+  });
+
+  test.each([
+    ["secure-registry with egress rules", { egress_policy: "block", secure_registry: { enabled: true } }],
+    ["secure-registry with endpoints only", { egress_policy: "", allowed_endpoints: ["github.com:443"], secure_registry: { enabled: true } }],
+    ["secure-registry disabled", { egress_policy: "", allowed_endpoints: [], secure_registry: { enabled: false } }],
+    ["no secure-registry block", { egress_policy: "", allowed_endpoints: [] }],
+  ])("%s is merged as before", (_name, policy) => {
+    expect(namedPolicyEgressFallback(policy)).toBe(false);
+  });
 });

@@ -19,6 +19,7 @@ import {
   fetchPolicyFromStore,
   includeGHESServerEndpoint,
   mergeConfigs,
+  namedPolicyEgressFallback,
   secureRegistryEnabled,
 } from "./policy-utils";
 import * as cache from "@actions/cache";
@@ -262,7 +263,12 @@ async function resolveCacheHost(): Promise<string | undefined> {
           policyName,
           idToken
         );
-        confg = mergeConfigs(confg, result);
+        if (namedPolicyEgressFallback(result)) {
+          core.info(`Policy ${policyName} sets no egress rules. Defaulting to audit mode.`);
+          confg.egress_policy = "audit";
+        } else {
+          confg = mergeConfigs(confg, result);
+        }
         policySecureRegistry = secureRegistryEnabled(result);
         requestedPolicy = policySecureRegistry ? policyName : "";
       } catch (err) {

@@ -85467,7 +85467,7 @@ function fetchPolicyFromStore(owner, repo, apiKey, workflow, runId, correlationI
         }
         const secureRegistry = secureRegistryEnabled(result);
         const policyName = (result === null || result === void 0 ? void 0 : result.policy_name) || "";
-        if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0))) {
+        if (!result || !hasEgressRules(result)) {
             return { policy: null, secureRegistry, policyName };
         }
         return { policy: result, secureRegistry, policyName };
@@ -85476,6 +85476,15 @@ function fetchPolicyFromStore(owner, repo, apiKey, workflow, runId, correlationI
 function secureRegistryEnabled(policy) {
     var _a;
     return ((_a = policy === null || policy === void 0 ? void 0 : policy.secure_registry) === null || _a === void 0 ? void 0 : _a.enabled) === true;
+}
+function hasEgressRules(policy) {
+    var _a, _b;
+    return !!policy.egress_policy || ((_b = (_a = policy.allowed_endpoints) === null || _a === void 0 ? void 0 : _a.length) !== null && _b !== void 0 ? _b : 0) > 0;
+}
+// A named policy that only enables secure-registry sets no egress rules, so
+// it is not merged and egress falls back to audit.
+function namedPolicyEgressFallback(policy) {
+    return secureRegistryEnabled(policy) && !hasEgressRules(policy);
 }
 function getJsonWithTimeout(url, headers) {
     return policy_utils_awaiter(this, void 0, void 0, function* () {
@@ -86828,7 +86837,13 @@ function resolveCacheHost() {
                 const policyOwner = getPolicyOwner(github.context.repo.owner, confg);
                 let idToken = yield lib_core.getIDToken();
                 let result = yield fetchPolicy(policyOwner, policyName, idToken);
-                confg = mergeConfigs(confg, result);
+                if (namedPolicyEgressFallback(result)) {
+                    lib_core.info(`Policy ${policyName} sets no egress rules. Defaulting to audit mode.`);
+                    confg.egress_policy = "audit";
+                }
+                else {
+                    confg = mergeConfigs(confg, result);
+                }
                 policySecureRegistry = secureRegistryEnabled(result);
                 requestedPolicy = policySecureRegistry ? policyName : "";
             }

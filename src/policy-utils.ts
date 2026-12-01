@@ -96,7 +96,7 @@ export async function fetchPolicyFromStore(
 
   const secureRegistry = secureRegistryEnabled(result);
   const policyName = result?.policy_name || "";
-  if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0))) {
+  if (!result || !hasEgressRules(result)) {
     return { policy: null, secureRegistry, policyName };
   }
 
@@ -105,6 +105,16 @@ export async function fetchPolicyFromStore(
 
 export function secureRegistryEnabled(policy: PolicyResponse | null | undefined): boolean {
   return policy?.secure_registry?.enabled === true;
+}
+
+export function hasEgressRules(policy: PolicyResponse): boolean {
+  return !!policy.egress_policy || (policy.allowed_endpoints?.length ?? 0) > 0;
+}
+
+// A named policy that only enables secure-registry sets no egress rules, so
+// it is not merged and egress falls back to audit.
+export function namedPolicyEgressFallback(policy: PolicyResponse): boolean {
+  return secureRegistryEnabled(policy) && !hasEgressRules(policy);
 }
 
 async function getJsonWithTimeout<T>(
