@@ -35,4 +35,12 @@ export interface PolicyResponse {
   disable_telemetry?: boolean;
   egress_policy?: string;
   policy_name?: string;
+  secure_registry?: { enabled?: boolean };
+}
+
+// policy is null when no policy with egress rules applies.
+export interface PolicyStoreResult {
+  policy: PolicyResponse | null;
+  secureRegistry: boolean;
+  policyName: string;
 }

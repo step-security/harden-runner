@@ -85456,7 +85456,7 @@ function fetchPolicyFromStore(owner, repo, apiKey, workflow, runId, correlationI
             catch (e) {
                 // 404 means policy not found — don't retry, return null
                 if (e instanceof HttpStatusError && e.statusCode === 404) {
-                    return null;
+                    return { policy: null, secureRegistry: false, policyName: "" };
                 }
                 err = e;
                 if (retry < 2)
@@ -85470,11 +85470,17 @@ function fetchPolicyFromStore(owner, repo, apiKey, workflow, runId, correlationI
             }
             throw error;
         }
+        const secureRegistry = secureRegistryEnabled(result);
+        const policyName = (result === null || result === void 0 ? void 0 : result.policy_name) || "";
         if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0))) {
-            return null;
+            return { policy: null, secureRegistry, policyName };
         }
-        return result;
+        return { policy: result, secureRegistry, policyName };
     });
+}
+function secureRegistryEnabled(policy) {
+    var _a;
+    return ((_a = policy === null || policy === void 0 ? void 0 : policy.secure_registry) === null || _a === void 0 ? void 0 : _a.enabled) === true;
 }
 function getJsonWithTimeout(url, headers) {
     return policy_utils_awaiter(this, void 0, void 0, function* () {
@@ -85510,6 +85516,20 @@ function mergeConfigs(localConfig, remoteConfig) {
         localConfig.egress_policy = remoteConfig.egress_policy;
     }
     return localConfig;
+}
+// Merges a policy fetched by name. Only an empty egress mode from a policy that
+// enables secure-registry and sets no endpoint lists is replaced with audit.
+function mergeNamedPolicy(localConfig, policy) {
+    var _a, _b;
+    const config = mergeConfigs(localConfig, policy);
+    const egressFallback = secureRegistryEnabled(policy) &&
+        policy.egress_policy === "" &&
+        !((_a = policy.allowed_endpoints) === null || _a === void 0 ? void 0 : _a.length) &&
+        !((_b = policy.denied_endpoints) === null || _b === void 0 ? void 0 : _b.length);
+    if (egressFallback) {
+        config.egress_policy = "audit";
+    }
+    return { config, egressFallback };
 }
 function includeGHESServerEndpoint(allowedEndpoints, isGHES, serverUrl) {
     if (!isGHES || !allowedEndpoints.trim() || !serverUrl) {
@@ -86114,6 +86134,14 @@ function secureRegistryInput(raw) {
     }
     return value;
 }
+// The session config, or undefined when no session is needed.
+function sessionConfig(raw, policyEnabled) {
+    const input = secureRegistryInput(raw);
+    if (input !== undefined) {
+        return input;
+    }
+    return policyEnabled ? "" : undefined;
+}
 // GitHub gives fork pull_request runs no OIDC token even with id-token: write.
 function missingTokenReason(eventName, payload) {
     var _a, _b, _c, _d;
@@ -86290,12 +86318,16 @@ function npmPreflight(env, homeDir, globalConfigPath = npmGlobalConfigPath) {
 function errorCode(body) {
     return body === null || body === void 0 ? void 0 : body.code;
 }
-function postSession(request) {
+function postSession(request, apiKey) {
     return secure_registry_awaiter(this, void 0, void 0, function* () {
         var _a;
+        const headers = { "content-type": "application/json" };
+        if (apiKey) {
+            headers.authorization = `vm-api-key ${apiKey}`;
+        }
         const resp = yield fetch(`${configs_STEPSECURITY_API_URL}/secure-registry/sessions`, {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers,
             body: JSON.stringify(request),
             signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
         });
@@ -86336,7 +86368,8 @@ function sessionBody(config, auth, job) {
 // expired token is retried once with a fresh one; nothing else is retried.
 function createSession(config_1, auth_1) {
     return secure_registry_awaiter(this, arguments, void 0, function* (config, auth, job = {}) {
-        let result = yield postSession(sessionBody(config, auth, job));
+        const apiKey = auth.kind === "api_key" ? auth.apiKey : undefined;
+        let result = yield postSession(sessionBody(config, auth, job), apiKey);
         if (auth.kind === "oidc" && result.status === 401 && errorCode(result.body) === "oidc_expired") {
             lib_core.info("secure-registry: OIDC token expired before the session was created, retrying with a new token");
             const retry = Object.assign(Object.assign({}, auth), { idToken: yield auth.refreshIDToken() });
@@ -86361,6 +86394,11 @@ function describeSessionFailure(result) {
             return { level: "notice", message: `this run is not eligible (${err.reason || "no reason given"})` };
         case "enterprise_not_supported":
             return { level: "notice", message: "not yet available for organizations with a StepSecurity subscription" };
+        case "api_key_invalid":
+            return {
+                level: "warning",
+                message: "the api-key is not valid for this repository's owner",
+            };
         case "id_token_required":
             return {
                 level: "notice",
@@ -86379,9 +86417,12 @@ function describeSessionFailure(result) {
         case "unavailable":
             return { level: "warning", message: "the session API is unavailable" };
         default:
+            if (err.error) {
+                lib_core.debug(`secure-registry: session API error: ${err.error}`);
+            }
             return {
                 level: "warning",
-                message: `session request failed with HTTP ${result.status}${err.code ? ` (${err.code}: ${err.error})` : ""}`,
+                message: `session request failed (HTTP ${result.status}${err.code ? `, ${err.code}` : ""})`,
             };
     }
 }
@@ -86396,28 +86437,28 @@ function saveState(name, value) {
         encoding: "utf8",
     });
 }
-// Never logs the token: it is masked before this runs and is not part of
-// any field printed here.
+// Never logs the token: it is masked before this runs.
 function printSession(session) {
     var _a, _b, _c;
-    lib_core.startGroup("secure-registry session");
-    lib_core.info(`edition: ${session.edition}`);
+    lib_core.debug(`secure-registry: edition: ${session.edition}`);
+    if (session.policy_name) {
+        lib_core.debug(`secure-registry: policy: ${session.policy_name}`);
+    }
     if (session.binding) {
-        lib_core.info(`binding: ${session.binding}`);
+        lib_core.debug(`secure-registry: binding: ${session.binding}`);
     }
     if (session.expires_at) {
-        lib_core.info(`expires at: ${new Date(session.expires_at * 1000).toISOString()}`);
+        lib_core.debug(`secure-registry: expires at: ${new Date(session.expires_at * 1000).toISOString()}`);
     }
-    lib_core.info(`registries: ${JSON.stringify((_a = session.registries) !== null && _a !== void 0 ? _a : {})}`);
-    lib_core.info(`resolved config:\n${JSON.stringify((_b = session.config) !== null && _b !== void 0 ? _b : {}, null, 2)}`);
-    lib_core.endGroup();
+    lib_core.debug(`secure-registry: registries: ${JSON.stringify((_a = session.registries) !== null && _a !== void 0 ? _a : {})}`);
+    lib_core.debug(`secure-registry: resolved config: ${JSON.stringify((_b = session.config) !== null && _b !== void 0 ? _b : {})}`);
     for (const notice of (_c = session.notices) !== null && _c !== void 0 ? _c : []) {
         lib_core.notice(`secure-registry: ${notice.message}${notice.path ? ` (${notice.path})` : ""}`);
     }
 }
 // Uses the job's OIDC token when there is one. Without it (no id-token: write,
 // or a fork pull_request run), sends the job identity as declared claims.
-function sessionAuth() {
+function sessionAuth(job) {
     return secure_registry_awaiter(this, void 0, void 0, function* () {
         const getIDToken = () => lib_core.getIDToken(SECURE_REGISTRY_AUDIENCE);
         let reason;
@@ -86438,6 +86479,10 @@ function sessionAuth() {
                 ok: false,
                 reason: `${reason}, and the job identity is incomplete (${declared.reason})`,
             };
+        }
+        if (job.apiKey && job.correlationId && UUID.test(job.correlationId)) {
+            lib_core.debug(`secure-registry: ${reason}, using the api-key`);
+            return { ok: true, auth: { kind: "api_key", apiKey: job.apiKey, claims: declared.claims } };
         }
         lib_core.debug(`secure-registry: ${reason}, using declared claims; add "permissions: id-token: write" for verified attribution`);
         return { ok: true, auth: { kind: "declared", claims: declared.claims } };
@@ -86460,7 +86505,7 @@ function configureNpm(config, job) {
             skipNotice(preflight.reason);
             return {};
         }
-        const auth = yield sessionAuth();
+        const auth = yield sessionAuth(job);
         if (auth.ok === false) {
             skipNotice(auth.reason);
             return {};
@@ -86481,6 +86526,9 @@ function configureNpm(config, job) {
             lib_core.setSecret(session.token);
         }
         printSession(session);
+        if (job.requestedPolicy && session.policy_name !== job.requestedPolicy) {
+            lib_core.notice("secure-registry: the policy named in the policy input is not attached to this workflow, so its secure-registry settings were not applied");
+        }
         if (!session.token) {
             if (result.status === 201) {
                 skipWarning("the session API returned no token");
@@ -86493,7 +86541,7 @@ function configureNpm(config, job) {
         // Saved before anything else can fail, so the post step can always revoke.
         saveState("srToken", session.token);
         if (session.binding === "none") {
-            lib_core.notice('secure-registry: this job is not linked to run insights, so the packages it installs will not appear there. Add "permissions: id-token: write" to this job to link it.');
+            lib_core.notice('secure-registry: this job is not linked to run insights, so held and blocked packages are not listed. Add "permissions: id-token: write" to this job to link it.');
         }
         for (const ecosystem of Object.keys((_b = session.registries) !== null && _b !== void 0 ? _b : {})) {
             if (ecosystem !== "npm") {
@@ -86553,13 +86601,16 @@ function configureNpm(config, job) {
 }
 // Points npm at secure-registry for the rest of the job. Fails open: any
 // problem leaves npm on its default registry and never fails the job.
-// job carries the correlation ID and one-time key when /monitor has run;
-// the key is sent to the session API only and never logged or saved.
+// The keys in job are sent to the session API only, never logged or saved.
 function setupSecureRegistry() {
     return secure_registry_awaiter(this, arguments, void 0, function* (job = {}) {
-        const config = secureRegistryInput(lib_core.getInput("secure-registry"));
+        const input = lib_core.getInput("secure-registry");
+        const config = sessionConfig(input, job.policyEnabled === true);
         if (config === undefined) {
             return {};
+        }
+        if (secureRegistryInput(input) === undefined) {
+            lib_core.info("secure-registry: enabled by the Harden-Runner policy");
         }
         try {
             return yield configureNpm(config, job);
@@ -86763,6 +86814,8 @@ function resolveCacheHost() {
             lib_core.setSecret(confg.api_key);
         }
         let policyName = lib_core.getInput("policy");
+        let policySecureRegistry = false;
+        let requestedPolicy = "";
         if (confg.use_policy_store) {
             console.log(`Fetching policy from policy store`);
             if (confg.api_key === "") {
@@ -86775,10 +86828,16 @@ function resolveCacheHost() {
                     const repoName = (process.env["GITHUB_REPOSITORY"] || "").split("/")[1] || "";
                     const workflowRef = process.env["GITHUB_WORKFLOW_REF"] || "";
                     const workflow = workflowRef.replace(/.*\.github\/workflows\//, "").replace(/@.*/, "");
-                    let result = yield fetchPolicyFromStore(policyOwner, repoName, confg.api_key, workflow, confg.run_id, confg.correlation_id);
+                    const stored = yield fetchPolicyFromStore(policyOwner, repoName, confg.api_key, workflow, confg.run_id, confg.correlation_id);
+                    policySecureRegistry = stored.secureRegistry;
+                    const result = stored.policy;
                     if (result !== null) {
                         lib_core.info(`Policy found: ${result.policy_name || "unnamed"}`);
                         confg = mergeConfigs(confg, result);
+                    }
+                    else if (stored.secureRegistry) {
+                        lib_core.info(`Policy found: ${stored.policyName || "unnamed"}. It sets no egress rules. Defaulting to audit mode.`);
+                        confg.egress_policy = "audit";
                     }
                     else {
                         lib_core.info("No policy found in policy store. Defaulting to audit mode.");
@@ -86804,7 +86863,13 @@ function resolveCacheHost() {
                 const policyOwner = getPolicyOwner(github.context.repo.owner, confg);
                 let idToken = yield lib_core.getIDToken();
                 let result = yield fetchPolicy(policyOwner, policyName, idToken);
-                confg = mergeConfigs(confg, result);
+                const named = mergeNamedPolicy(confg, result);
+                confg = named.config;
+                if (named.egressFallback) {
+                    lib_core.info(`Policy ${policyName} sets no egress mode. Defaulting to audit mode.`);
+                }
+                policySecureRegistry = secureRegistryEnabled(result);
+                requestedPolicy = policySecureRegistry ? policyName : "";
             }
             catch (err) {
                 lib_core.info(`[!] ${err}`);
@@ -87023,6 +87088,9 @@ function resolveCacheHost() {
             allowSecureRegistry(yield setupSecureRegistry({
                 correlationId: correlation_id,
                 oneTimeKey: confg.one_time_key,
+                policyEnabled: policySecureRegistry,
+                requestedPolicy,
+                apiKey: confg.api_key,
             }));
         }
         if (String(statusCode) === STATUS_HARDEN_RUNNER_UNAVAILABLE) {

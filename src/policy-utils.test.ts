@@ -1,4 +1,10 @@
-import { fetchPolicy, fetchPolicyFromStore, includeGHESServerEndpoint, mergeConfigs } from "./policy-utils";
+import {
+  fetchPolicy,
+  fetchPolicyFromStore,
+  includeGHESServerEndpoint,
+  mergeConfigs,
+  mergeNamedPolicy,
+} from "./policy-utils";
 import { Configuration, PolicyResponse } from "./interfaces";
 import { STEPSECURITY_API_URL } from "./configs";
 
@@ -171,7 +177,7 @@ test("success: fetches policy from store", async () => {
   mockFetch(async () => jsonResponse(200, response));
 
   const result = await fetchPolicyFromStore(owner, repo, "my-api-key", workflow, runId, correlationId);
-  expect(result).toEqual(response);
+  expect(result).toEqual({ policy: response, secureRegistry: false, policyName: "" });
 });
 
 test("fetchPolicyFromStore throws when apiKey is empty", async () => {
@@ -180,18 +186,61 @@ test("fetchPolicyFromStore throws when apiKey is empty", async () => {
   ).rejects.toThrow("[PolicyStoreFetch]: api-key is empty");
 });
 
-test("fetchPolicyFromStore returns null when policy not found (404)", async () => {
+test("fetchPolicyFromStore returns no policy when policy not found (404)", async () => {
   mockFetch(async () => jsonResponse(404, { message: "not found" }));
 
   const result = await fetchPolicyFromStore("test-owner", "test-repo", "my-api-key", "ci.yml", "12345", "abc-def");
-  expect(result).toBeNull();
+  expect(result).toEqual({ policy: null, secureRegistry: false, policyName: "" });
 });
 
-test("fetchPolicyFromStore returns null when API returns empty policy", async () => {
+test("fetchPolicyFromStore returns no policy when API returns empty policy", async () => {
   mockFetch(async () => jsonResponse(200, { allowed_endpoints: [], egress_policy: "", policy_name: "" }));
 
   const result = await fetchPolicyFromStore("test-owner", "nonexistent-repo", "my-api-key", "ci.yml", "12345", "abc-def");
-  expect(result).toBeNull();
+  expect(result).toEqual({ policy: null, secureRegistry: false, policyName: "" });
+});
+
+test("a policy that only enables secure-registry has no egress rules but turns secure-registry on", async () => {
+  mockFetch(async () =>
+    jsonResponse(200, {
+      allowed_endpoints: [],
+      denied_endpoints: [],
+      egress_policy: "",
+      policy_name: "sr-only",
+      lockdown: null,
+      secure_registry: { enabled: true },
+    })
+  );
+
+  const result = await fetchPolicyFromStore("test-owner", "test-repo", "my-api-key", "ci.yml", "12345", "abc-def");
+  expect(result).toEqual({ policy: null, secureRegistry: true, policyName: "sr-only" });
+});
+
+test("a policy with egress rules and secure-registry returns both", async () => {
+  const response = {
+    allowed_endpoints: ["github.com:443"],
+    egress_policy: "block",
+    policy_name: "org-block",
+    secure_registry: { enabled: true },
+  };
+  mockFetch(async () => jsonResponse(200, response));
+
+  const result = await fetchPolicyFromStore("test-owner", "test-repo", "my-api-key", "ci.yml", "12345", "abc-def");
+  expect(result).toEqual({ policy: response, secureRegistry: true, policyName: "org-block" });
+});
+
+test.each([
+  [{ enabled: false }],
+  [{}],
+  [undefined],
+])("secure_registry %j does not turn secure-registry on", async (block) => {
+  mockFetch(async () =>
+    jsonResponse(200, { allowed_endpoints: ["github.com:443"], egress_policy: "block", secure_registry: block })
+  );
+
+  const result = await fetchPolicyFromStore("test-owner", "test-repo", "my-api-key", "ci.yml", "12345", "abc-def");
+  expect(result.secureRegistry).toBe(false);
+  expect(result.policy).not.toBeNull();
 });
 
 test("fetchPolicyFromStore retries on failure and succeeds", async () => {
@@ -206,7 +255,7 @@ test("fetchPolicyFromStore retries on failure and succeeds", async () => {
   ]);
 
   const result = await fetchPolicyFromStore("test-owner", "test-repo", "my-api-key", "ci.yml", "12345", "abc-def");
-  expect(result).toEqual(response);
+  expect(result.policy).toEqual(response);
 });
 
 test("fetchPolicyFromStore throws after all retries exhausted", async () => {
@@ -248,7 +297,7 @@ test("fetchPolicyFromStore sends correct authorization header", async () => {
   });
 
   const result = await fetchPolicyFromStore("test-owner", "test-repo", apiKey, "ci.yml", "12345", "abc-def");
-  expect(result).toEqual({ allowed_endpoints: [], egress_policy: "audit" });
+  expect(result.policy).toEqual({ allowed_endpoints: [], egress_policy: "audit" });
 });
 
 test("fetchPolicyFromStore returns within ~3s when server is slow (regression test for AggregateError)", async () => {
@@ -475,4 +524,114 @@ test("mergeConfigs handles remote policy without endpoint lists", () => {
   localConfig = mergeConfigs(localConfig, policyResponse);
   expect(localConfig.allowed_endpoints).toBe("");
   expect(localConfig.denied_endpoints).toBe("");
+});
+
+// ==================== mergeNamedPolicy ====================
+
+// A job with the default block mode, no endpoints and no sudo restrictions.
+function jobConfig(): Configuration {
+  return {
+    repo: "test/repo",
+    run_id: "1",
+    correlation_id: "c",
+    working_directory: "/w",
+    api_url: "a",
+    telemetry_url: "t",
+    allowed_endpoints: "",
+    denied_endpoints: "",
+    egress_policy: "block",
+    disable_telemetry: false,
+    disable_sudo: false,
+    disable_sudo_and_containers: false,
+    disable_file_monitoring: false,
+    private: "true",
+    is_github_hosted: true,
+    is_debug: false,
+    one_time_key: "",
+    api_key: "",
+    use_policy_store: false,
+    deploy_on_self_hosted_vm: false,
+    is_ghes: false,
+  };
+}
+
+const SR = { secure_registry: { enabled: true } };
+
+describe("mergeNamedPolicy", () => {
+  test("keeps sudo restrictions and the job's egress mode when the policy omits egress", () => {
+    const { config, egressFallback } = mergeNamedPolicy(jobConfig(), {
+      ...SR,
+      disable_sudo: true,
+      disable_sudo_and_containers: true,
+    });
+    expect(egressFallback).toBe(false);
+    expect(config).toStrictEqual({
+      ...jobConfig(),
+      disable_sudo: true,
+      disable_sudo_and_containers: true,
+    });
+  });
+
+  test("keeps block mode and merges the deny list when the policy omits egress", () => {
+    const { config, egressFallback } = mergeNamedPolicy(jobConfig(), {
+      ...SR,
+      denied_endpoints: ["malicious.example:443"],
+    });
+    expect(egressFallback).toBe(false);
+    expect(config).toStrictEqual({ ...jobConfig(), denied_endpoints: "malicious.example:443" });
+  });
+
+  test("an empty egress mode with no endpoint lists falls back to audit and keeps the other settings", () => {
+    const { config, egressFallback } = mergeNamedPolicy(jobConfig(), {
+      ...SR,
+      egress_policy: "",
+      allowed_endpoints: [],
+      denied_endpoints: [],
+      disable_sudo: true,
+      disable_sudo_and_containers: true,
+      disable_file_monitoring: true,
+    });
+    expect(egressFallback).toBe(true);
+    expect(config).toStrictEqual({
+      ...jobConfig(),
+      egress_policy: "audit",
+      disable_sudo: true,
+      disable_sudo_and_containers: true,
+      disable_file_monitoring: true,
+    });
+  });
+
+  // Every policy shape: all fields other than egress_policy match plain
+  // mergeConfigs, and egress_policy changes only in the fallback case.
+  test.each<[string, PolicyResponse, boolean]>([
+    ["egress omitted, sudo", { ...SR, disable_sudo: true, disable_sudo_and_containers: true }, false],
+    ["egress omitted, deny list", { ...SR, denied_endpoints: ["malicious.example:443"] }, false],
+    ["empty egress, no lists", { ...SR, egress_policy: "", allowed_endpoints: [], denied_endpoints: [] }, true],
+    ["empty egress, no lists, sudo", { ...SR, egress_policy: "", disable_sudo: true }, true],
+    ["empty egress, deny list", { ...SR, egress_policy: "", denied_endpoints: ["malicious.example:443"] }, false],
+    ["empty egress, allow list", { ...SR, egress_policy: "", allowed_endpoints: ["github.com:443"] }, false],
+    ["empty egress, secure-registry off", { secure_registry: { enabled: false }, egress_policy: "" }, false],
+    ["empty egress, no secure-registry", { egress_policy: "" }, false],
+    ["block with allow list", { ...SR, egress_policy: "block", allowed_endpoints: ["github.com:443"] }, false],
+    ["audit, sudo", { ...SR, egress_policy: "audit", disable_sudo: true }, false],
+    // Shapes the API actually sends: egress_policy is always present.
+    ["API shape: empty egress, sudo", { ...SR, egress_policy: "", allowed_endpoints: [], disable_sudo: true, disable_sudo_and_containers: true }, true],
+    ["API shape: empty egress, deny list", { ...SR, egress_policy: "", allowed_endpoints: [], denied_endpoints: ["malicious.example:443"] }, false],
+    ["null allow list", { ...SR, egress_policy: "", allowed_endpoints: null as unknown as string[] }, true],
+    ["null egress mode", { ...SR, egress_policy: null as unknown as string }, false],
+    ["non-boolean enabled", { secure_registry: { enabled: "true" as unknown as boolean }, egress_policy: "" }, false],
+  ])("%s", (_name, policy, fallback) => {
+    const plain = mergeConfigs(jobConfig(), policy);
+    const { config, egressFallback } = mergeNamedPolicy(jobConfig(), policy);
+    expect(egressFallback).toBe(fallback);
+    expect({ ...config, egress_policy: plain.egress_policy }).toStrictEqual(plain);
+    expect(config.egress_policy).toBe(fallback ? "audit" : plain.egress_policy);
+  });
+});
+
+test("mergeNamedPolicy keeps endpoints the job set as inputs", () => {
+  const job = { ...jobConfig(), allowed_endpoints: "github.com:443" };
+  const { config, egressFallback } = mergeNamedPolicy(job, { ...SR, egress_policy: "", allowed_endpoints: [] });
+  expect(egressFallback).toBe(true);
+  expect(config).toStrictEqual({ ...jobConfig(), allowed_endpoints: "github.com:443", egress_policy: "audit" });
 });
