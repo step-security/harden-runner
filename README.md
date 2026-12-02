@@ -80,7 +80,7 @@ To integrate Harden-Runner, follow these steps:
    ```yaml
    steps:
      - name: Harden Runner
-       uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
+       uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
        with:
          egress-policy: audit
          secure-registry: true
@@ -127,7 +127,7 @@ Add `secure-registry: true` to your Harden-Runner step and keep it first in the 
 ```yaml
 steps:
   - name: Harden Runner
-    uses: step-security/harden-runner@v2
+    uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
     with:
       egress-policy: audit
       secure-registry: true
