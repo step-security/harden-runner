@@ -83,9 +83,10 @@ To integrate Harden-Runner, follow these steps:
        uses: step-security/harden-runner@05e31511f85b41b11d1cf0ef85d0992719546e2c # v2.21.0
        with:
          egress-policy: audit
+         secure-registry: true
    ```
 
-Want to protect package downloads too? Enable [Secure Registry](#secure-registry) with `secure-registry: true` to apply a cooldown to new releases and block known compromised packages. It is free for public repositories using GitHub-hosted runners with Harden-Runner.
+`secure-registry: true` enables [Secure Registry](#secure-registry), which applies a cooldown to new releases and blocks known compromised packages. It is free for public repositories using GitHub-hosted runners with Harden-Runner.
 
 **Tip**: Automate this step by pasting your workflow into the [StepSecurity online tool](https://app.stepsecurity.io/secure-workflow)
 <details>
@@ -119,7 +120,7 @@ StepSecurity hosts and operates the registry. There is no registry infrastructur
 
 ### Enable package protection
 
-The setup below enables the Secure Registry community tier. Enterprise integration through `secure-registry: true` is not yet available.
+The setup below works on both tiers. On the Enterprise tier, Secure Registry applies your organization's settings, and it can also be enabled from a Harden-Runner policy (`use-policy-store: true` with `api-key`, or `policy`) without adding `secure-registry: true` to the workflow.
 
 Add `secure-registry: true` to your Harden-Runner step and keep it first in the job:
 

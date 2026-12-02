@@ -11,10 +11,18 @@ import {
   ArtifactCacheEntry,
   cacheKey,
   cacheFile,
+  getCacheMode,
   isValidEvent,
 } from "./cache";
 import { Configuration, PolicyResponse } from "./interfaces";
-import { fetchPolicy, fetchPolicyFromStore, includeGHESServerEndpoint, mergeConfigs } from "./policy-utils";
+import {
+  fetchPolicy,
+  fetchPolicyFromStore,
+  includeGHESServerEndpoint,
+  mergeConfigs,
+  mergeNamedPolicy,
+  secureRegistryEnabled,
+} from "./policy-utils";
 import * as cache from "@actions/cache";
 import { getCacheEntry } from "@actions/cache/lib/internal/cacheHttpClient";
 import * as cacheTwirpClient from "@actions/cache/lib/internal/shared/cacheTwirpClient";
@@ -103,8 +111,15 @@ async function lookupCacheHost(): Promise<string | undefined> {
 // misleading reservation failure on every subsequent run. Returns undefined
 // when the host cannot be resolved; callers must not change the egress policy
 // in that case, the agent allows the cache endpoints implicitly and this
-// lookup is defense-in-depth only.
+// lookup is defense-in-depth only. cache-mode "none" denies all cache calls
+// and "read" denies the seed save; denied calls would only log warnings.
 async function resolveCacheHost(): Promise<string | undefined> {
+  const cacheMode = getCacheMode();
+  if (cacheMode === "none") {
+    core.info("Skipping Actions cache host lookup: cache-mode is none");
+    return undefined;
+  }
+
   core.info(`cache version: ${getCacheServiceVersion()}`);
 
   try {
@@ -114,6 +129,11 @@ async function resolveCacheHost(): Promise<string | undefined> {
     }
   } catch (e) {
     core.info(`Unable to fetch cacheURL ${e}`);
+  }
+
+  if (cacheMode === "read") {
+    core.info("Skipping cache entry seed: cache-mode is read");
+    return undefined;
   }
 
   // First run in this cache scope: seed the entry, then look up again. If a
@@ -198,6 +218,8 @@ async function resolveCacheHost(): Promise<string | undefined> {
     }
 
     let policyName = core.getInput("policy");
+    let policySecureRegistry = false;
+    let requestedPolicy = "";
     if (confg.use_policy_store) {
       console.log(`Fetching policy from policy store`);
       if (confg.api_key === "") {
@@ -211,7 +233,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
           const repoName = (process.env["GITHUB_REPOSITORY"] || "").split("/")[1] || "";
           const workflowRef = process.env["GITHUB_WORKFLOW_REF"] || "";
           const workflow = workflowRef.replace(/.*\.github\/workflows\//, "").replace(/@.*/, "");
-          let result: PolicyResponse | null = await fetchPolicyFromStore(
+          const stored = await fetchPolicyFromStore(
             policyOwner,
             repoName,
             confg.api_key,
@@ -219,9 +241,16 @@ async function resolveCacheHost(): Promise<string | undefined> {
             confg.run_id,
             confg.correlation_id
           );
+          policySecureRegistry = stored.secureRegistry;
+          const result: PolicyResponse | null = stored.policy;
           if (result !== null) {
             core.info(`Policy found: ${result.policy_name || "unnamed"}`);
             confg = mergeConfigs(confg, result);
+          } else if (stored.secureRegistry) {
+            core.info(
+              `Policy found: ${stored.policyName || "unnamed"}. It sets no egress rules. Defaulting to audit mode.`
+            );
+            confg.egress_policy = "audit";
           } else {
             core.info("No policy found in policy store. Defaulting to audit mode.");
             confg.egress_policy = "audit";
@@ -247,7 +276,13 @@ async function resolveCacheHost(): Promise<string | undefined> {
           policyName,
           idToken
         );
-        confg = mergeConfigs(confg, result);
+        const named = mergeNamedPolicy(confg, result);
+        confg = named.config;
+        if (named.egressFallback) {
+          core.info(`Policy ${policyName} sets no egress mode. Defaulting to audit mode.`);
+        }
+        policySecureRegistry = secureRegistryEnabled(result);
+        requestedPolicy = policySecureRegistry ? policyName : "";
       } catch (err) {
         core.info(`[!] ${err}`);
         // Only fail the job if ID token is not available
@@ -523,6 +558,9 @@ async function resolveCacheHost(): Promise<string | undefined> {
         await setupSecureRegistry({
           correlationId: correlation_id,
           oneTimeKey: confg.one_time_key,
+          policyEnabled: policySecureRegistry,
+          requestedPolicy,
+          apiKey: confg.api_key,
         })
       );
     }

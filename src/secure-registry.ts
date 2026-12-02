@@ -30,10 +30,10 @@ interface SessionNotice {
 interface SessionResponse {
   token?: string;
   expires_at?: number;
-  // How the session is tied to this job: oidc, hr_key or none. Set whenever a
-  // token is minted.
+  // How the session is tied to this job: oidc, hr_key, api_key or none.
   binding?: string;
   edition?: string;
+  policy_name?: string;
   registries?: Record<string, string>;
   config?: Record<string, { mode?: string; lockfile_resolved?: string }>;
   notices?: SessionNotice[];
@@ -56,12 +56,19 @@ export interface JobBinding {
   oneTimeKey?: string;
 }
 
+export interface SecureRegistryOptions extends JobBinding {
+  policyEnabled?: boolean;
+  requestedPolicy?: string;
+  apiKey?: string;
+}
+
 // The job identity sent when no OIDC token is available.
 export type DeclaredClaims = Record<string, string>;
 
 export type SessionAuth =
   | { kind: "oidc"; idToken: string; refreshIDToken: () => Promise<string> }
-  | { kind: "declared"; claims: DeclaredClaims };
+  | { kind: "declared"; claims: DeclaredClaims }
+  | { kind: "api_key"; apiKey: string; claims: DeclaredClaims };
 
 interface SessionError {
   code?: string;
@@ -98,6 +105,15 @@ export function secureRegistryInput(raw: string): string | undefined {
     return undefined;
   }
   return value;
+}
+
+// The session config, or undefined when no session is needed.
+export function sessionConfig(raw: string, policyEnabled: boolean): string | undefined {
+  const input = secureRegistryInput(raw);
+  if (input !== undefined) {
+    return input;
+  }
+  return policyEnabled ? "" : undefined;
 }
 
 interface EventPayload {
@@ -304,10 +320,14 @@ function errorCode(body: unknown): string | undefined {
   return (body as SessionError | undefined)?.code;
 }
 
-async function postSession(request: Record<string, unknown>): Promise<SessionHttpResult> {
+async function postSession(request: Record<string, unknown>, apiKey?: string): Promise<SessionHttpResult> {
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (apiKey) {
+    headers.authorization = `vm-api-key ${apiKey}`;
+  }
   const resp = await fetch(`${STEPSECURITY_API_URL}/secure-registry/sessions`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers,
     body: JSON.stringify(request),
     signal: AbortSignal.timeout(SESSION_TIMEOUT_MS),
   });
@@ -350,7 +370,8 @@ export async function createSession(
   auth: SessionAuth,
   job: JobBinding = {}
 ): Promise<SessionHttpResult> {
-  let result = await postSession(sessionBody(config, auth, job));
+  const apiKey = auth.kind === "api_key" ? auth.apiKey : undefined;
+  let result = await postSession(sessionBody(config, auth, job), apiKey);
   if (auth.kind === "oidc" && result.status === 401 && errorCode(result.body) === "oidc_expired") {
     core.info("secure-registry: OIDC token expired before the session was created, retrying with a new token");
     const retry: SessionAuth = { ...auth, idToken: await auth.refreshIDToken() };
@@ -376,6 +397,11 @@ export function describeSessionFailure(
       return { level: "notice", message: `this run is not eligible (${err.reason || "no reason given"})` };
     case "enterprise_not_supported":
       return { level: "notice", message: "not yet available for organizations with a StepSecurity subscription" };
+    case "api_key_invalid":
+      return {
+        level: "warning",
+        message: "the api-key is not valid for this repository's owner",
+      };
     case "id_token_required":
       return {
         level: "notice",
@@ -395,9 +421,12 @@ export function describeSessionFailure(
     case "unavailable":
       return { level: "warning", message: "the session API is unavailable" };
     default:
+      if (err.error) {
+        core.debug(`secure-registry: session API error: ${err.error}`);
+      }
       return {
         level: "warning",
-        message: `session request failed with HTTP ${result.status}${err.code ? ` (${err.code}: ${err.error})` : ""}`,
+        message: `session request failed (HTTP ${result.status}${err.code ? `, ${err.code}` : ""})`,
       };
   }
 }
@@ -416,20 +445,20 @@ function saveState(name: string, value: string) {
   });
 }
 
-// Never logs the token: it is masked before this runs and is not part of
-// any field printed here.
+// Never logs the token: it is masked before this runs.
 function printSession(session: SessionResponse) {
-  core.startGroup("secure-registry session");
-  core.info(`edition: ${session.edition}`);
+  core.debug(`secure-registry: edition: ${session.edition}`);
+  if (session.policy_name) {
+    core.debug(`secure-registry: policy: ${session.policy_name}`);
+  }
   if (session.binding) {
-    core.info(`binding: ${session.binding}`);
+    core.debug(`secure-registry: binding: ${session.binding}`);
   }
   if (session.expires_at) {
-    core.info(`expires at: ${new Date(session.expires_at * 1000).toISOString()}`);
+    core.debug(`secure-registry: expires at: ${new Date(session.expires_at * 1000).toISOString()}`);
   }
-  core.info(`registries: ${JSON.stringify(session.registries ?? {})}`);
-  core.info(`resolved config:\n${JSON.stringify(session.config ?? {}, null, 2)}`);
-  core.endGroup();
+  core.debug(`secure-registry: registries: ${JSON.stringify(session.registries ?? {})}`);
+  core.debug(`secure-registry: resolved config: ${JSON.stringify(session.config ?? {})}`);
 
   for (const notice of session.notices ?? []) {
     core.notice(
@@ -440,7 +469,9 @@ function printSession(session: SessionResponse) {
 
 // Uses the job's OIDC token when there is one. Without it (no id-token: write,
 // or a fork pull_request run), sends the job identity as declared claims.
-async function sessionAuth(): Promise<{ ok: true; auth: SessionAuth } | { ok: false; reason: string }> {
+async function sessionAuth(
+  job: SecureRegistryOptions
+): Promise<{ ok: true; auth: SessionAuth } | { ok: false; reason: string }> {
   const getIDToken = () => core.getIDToken(SECURE_REGISTRY_AUDIENCE);
   let reason: string;
   if (process.env.ACTIONS_ID_TOKEN_REQUEST_URL) {
@@ -464,13 +495,17 @@ async function sessionAuth(): Promise<{ ok: true; auth: SessionAuth } | { ok: fa
       reason: `${reason}, and the job identity is incomplete (${declared.reason})`,
     };
   }
+  if (job.apiKey && job.correlationId && UUID.test(job.correlationId)) {
+    core.debug(`secure-registry: ${reason}, using the api-key`);
+    return { ok: true, auth: { kind: "api_key", apiKey: job.apiKey, claims: declared.claims } };
+  }
   core.debug(
     `secure-registry: ${reason}, using declared claims; add "permissions: id-token: write" for verified attribution`
   );
   return { ok: true, auth: { kind: "declared", claims: declared.claims } };
 }
 
-async function configureNpm(config: string, job: JobBinding): Promise<SecureRegistryResult> {
+async function configureNpm(config: string, job: SecureRegistryOptions): Promise<SecureRegistryResult> {
   if (isGHES()) {
     skipNotice("not supported on GitHub Enterprise Server yet");
     return {};
@@ -488,7 +523,7 @@ async function configureNpm(config: string, job: JobBinding): Promise<SecureRegi
     return {};
   }
 
-  const auth = await sessionAuth();
+  const auth = await sessionAuth(job);
   if (auth.ok === false) {
     skipNotice(auth.reason);
     return {};
@@ -510,6 +545,11 @@ async function configureNpm(config: string, job: JobBinding): Promise<SecureRegi
     core.setSecret(session.token);
   }
   printSession(session);
+  if (job.requestedPolicy && session.policy_name !== job.requestedPolicy) {
+    core.notice(
+      "secure-registry: the policy named in the policy input is not attached to this workflow, so its secure-registry settings were not applied"
+    );
+  }
 
   if (!session.token) {
     if (result.status === 201) {
@@ -525,7 +565,7 @@ async function configureNpm(config: string, job: JobBinding): Promise<SecureRegi
 
   if (session.binding === "none") {
     core.notice(
-      'secure-registry: this job is not linked to run insights, so the packages it installs will not appear there. Add "permissions: id-token: write" to this job to link it.'
+      'secure-registry: this job is not linked to run insights, so held and blocked packages are not listed. Add "permissions: id-token: write" to this job to link it.'
     );
   }
 
@@ -588,12 +628,15 @@ async function configureNpm(config: string, job: JobBinding): Promise<SecureRegi
 
 // Points npm at secure-registry for the rest of the job. Fails open: any
 // problem leaves npm on its default registry and never fails the job.
-// job carries the correlation ID and one-time key when /monitor has run;
-// the key is sent to the session API only and never logged or saved.
-export async function setupSecureRegistry(job: JobBinding = {}): Promise<SecureRegistryResult> {
-  const config = secureRegistryInput(core.getInput("secure-registry"));
+// The keys in job are sent to the session API only, never logged or saved.
+export async function setupSecureRegistry(job: SecureRegistryOptions = {}): Promise<SecureRegistryResult> {
+  const input = core.getInput("secure-registry");
+  const config = sessionConfig(input, job.policyEnabled === true);
   if (config === undefined) {
     return {};
+  }
+  if (secureRegistryInput(input) === undefined) {
+    core.info("secure-registry: enabled by the Harden-Runner policy");
   }
 
   try {

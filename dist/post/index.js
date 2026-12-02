@@ -32243,8 +32243,14 @@ function isTLSEnabled(owner) {
                 core.info(`[!] TLS_ENABLED: ${owner}`);
                 return true;
             }
-            core.info(`[!] TLS_NOT_ENABLED: ${owner}`);
-            return false;
+            // The API answers 403 when TLS inspection is not enabled. Any other
+            // status (429, 5xx, ...) means the API could not answer, not "disabled".
+            if (resp.status === 403) {
+                core.info(`[!] TLS_NOT_ENABLED: ${owner}`);
+                return false;
+            }
+            core.info(`[!] TLS_STATUS returned ${resp.status}. Defaulting to TLS enabled.`);
+            return true;
         }
         catch (e) {
             core.info(`[!] Unable to check TLS_STATUS. Defaulting to TLS enabled.`);
@@ -32559,7 +32565,7 @@ function revokeToken(token) {
                 signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
             });
             if (resp.status === 204) {
-                lib_core.info("secure-registry: run token revoked");
+                lib_core.debug("secure-registry: run token revoked");
                 return;
             }
             let code = "";
@@ -32569,10 +32575,10 @@ function revokeToken(token) {
             catch (_c) {
                 // Not JSON; the status is enough.
             }
-            lib_core.info(`secure-registry: could not revoke the run token (HTTP ${resp.status}${code ? `, ${code}` : ""}); it expires on its own`);
+            lib_core.debug(`secure-registry: could not revoke the run token (HTTP ${resp.status}${code ? `, ${code}` : ""}); it expires on its own`);
         }
         catch (e) {
-            lib_core.info(`secure-registry: could not revoke the run token (${e instanceof Error ? e.message : e}); it expires on its own`);
+            lib_core.debug(`secure-registry: could not revoke the run token (${e instanceof Error ? e.message : e}); it expires on its own`);
         }
     });
 }

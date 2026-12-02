@@ -216,7 +216,7 @@ export async function revokeToken(token: string): Promise<void> {
       signal: AbortSignal.timeout(REVOKE_TIMEOUT_MS),
     });
     if (resp.status === 204) {
-      core.info("secure-registry: run token revoked");
+      core.debug("secure-registry: run token revoked");
       return;
     }
     let code = "";
@@ -225,11 +225,11 @@ export async function revokeToken(token: string): Promise<void> {
     } catch {
       // Not JSON; the status is enough.
     }
-    core.info(
+    core.debug(
       `secure-registry: could not revoke the run token (HTTP ${resp.status}${code ? `, ${code}` : ""}); it expires on its own`
     );
   } catch (e) {
-    core.info(
+    core.debug(
       `secure-registry: could not revoke the run token (${e instanceof Error ? e.message : e}); it expires on its own`
     );
   }
