@@ -1,10 +1,9 @@
 import {
   fetchPolicy,
   fetchPolicyFromStore,
-  hasEgressRules,
   includeGHESServerEndpoint,
   mergeConfigs,
-  namedPolicyEgressFallback,
+  mergeNamedPolicy,
 } from "./policy-utils";
 import { Configuration, PolicyResponse } from "./interfaces";
 import { STEPSECURITY_API_URL } from "./configs";
@@ -527,33 +526,112 @@ test("mergeConfigs handles remote policy without endpoint lists", () => {
   expect(localConfig.denied_endpoints).toBe("");
 });
 
-// ==================== named policy egress fallback ====================
+// ==================== mergeNamedPolicy ====================
 
-describe("hasEgressRules", () => {
-  test.each([
-    [{ egress_policy: "block" }, true],
-    [{ egress_policy: "audit", allowed_endpoints: [] }, true],
-    [{ egress_policy: "", allowed_endpoints: ["github.com:443"] }, true],
-    [{ egress_policy: "", allowed_endpoints: [] }, false],
-    [{}, false],
-  ])("%j -> %j", (policy, expected) => {
-    expect(hasEgressRules(policy)).toBe(expected);
+// A job with the default block mode, no endpoints and no sudo restrictions.
+function jobConfig(): Configuration {
+  return {
+    repo: "test/repo",
+    run_id: "1",
+    correlation_id: "c",
+    working_directory: "/w",
+    api_url: "a",
+    telemetry_url: "t",
+    allowed_endpoints: "",
+    denied_endpoints: "",
+    egress_policy: "block",
+    disable_telemetry: false,
+    disable_sudo: false,
+    disable_sudo_and_containers: false,
+    disable_file_monitoring: false,
+    private: "true",
+    is_github_hosted: true,
+    is_debug: false,
+    one_time_key: "",
+    api_key: "",
+    use_policy_store: false,
+    deploy_on_self_hosted_vm: false,
+    is_ghes: false,
+  };
+}
+
+const SR = { secure_registry: { enabled: true } };
+
+describe("mergeNamedPolicy", () => {
+  test("keeps sudo restrictions and the job's egress mode when the policy omits egress", () => {
+    const { config, egressFallback } = mergeNamedPolicy(jobConfig(), {
+      ...SR,
+      disable_sudo: true,
+      disable_sudo_and_containers: true,
+    });
+    expect(egressFallback).toBe(false);
+    expect(config).toStrictEqual({
+      ...jobConfig(),
+      disable_sudo: true,
+      disable_sudo_and_containers: true,
+    });
+  });
+
+  test("keeps block mode and merges the deny list when the policy omits egress", () => {
+    const { config, egressFallback } = mergeNamedPolicy(jobConfig(), {
+      ...SR,
+      denied_endpoints: ["malicious.example:443"],
+    });
+    expect(egressFallback).toBe(false);
+    expect(config).toStrictEqual({ ...jobConfig(), denied_endpoints: "malicious.example:443" });
+  });
+
+  test("an empty egress mode with no endpoint lists falls back to audit and keeps the other settings", () => {
+    const { config, egressFallback } = mergeNamedPolicy(jobConfig(), {
+      ...SR,
+      egress_policy: "",
+      allowed_endpoints: [],
+      denied_endpoints: [],
+      disable_sudo: true,
+      disable_sudo_and_containers: true,
+      disable_file_monitoring: true,
+    });
+    expect(egressFallback).toBe(true);
+    expect(config).toStrictEqual({
+      ...jobConfig(),
+      egress_policy: "audit",
+      disable_sudo: true,
+      disable_sudo_and_containers: true,
+      disable_file_monitoring: true,
+    });
+  });
+
+  // Every policy shape: all fields other than egress_policy match plain
+  // mergeConfigs, and egress_policy changes only in the fallback case.
+  test.each<[string, PolicyResponse, boolean]>([
+    ["egress omitted, sudo", { ...SR, disable_sudo: true, disable_sudo_and_containers: true }, false],
+    ["egress omitted, deny list", { ...SR, denied_endpoints: ["malicious.example:443"] }, false],
+    ["empty egress, no lists", { ...SR, egress_policy: "", allowed_endpoints: [], denied_endpoints: [] }, true],
+    ["empty egress, no lists, sudo", { ...SR, egress_policy: "", disable_sudo: true }, true],
+    ["empty egress, deny list", { ...SR, egress_policy: "", denied_endpoints: ["malicious.example:443"] }, false],
+    ["empty egress, allow list", { ...SR, egress_policy: "", allowed_endpoints: ["github.com:443"] }, false],
+    ["empty egress, secure-registry off", { secure_registry: { enabled: false }, egress_policy: "" }, false],
+    ["empty egress, no secure-registry", { egress_policy: "" }, false],
+    ["block with allow list", { ...SR, egress_policy: "block", allowed_endpoints: ["github.com:443"] }, false],
+    ["audit, sudo", { ...SR, egress_policy: "audit", disable_sudo: true }, false],
+    // Shapes the API actually sends: egress_policy is always present.
+    ["API shape: empty egress, sudo", { ...SR, egress_policy: "", allowed_endpoints: [], disable_sudo: true, disable_sudo_and_containers: true }, true],
+    ["API shape: empty egress, deny list", { ...SR, egress_policy: "", allowed_endpoints: [], denied_endpoints: ["malicious.example:443"] }, false],
+    ["null allow list", { ...SR, egress_policy: "", allowed_endpoints: null as unknown as string[] }, true],
+    ["null egress mode", { ...SR, egress_policy: null as unknown as string }, false],
+    ["non-boolean enabled", { secure_registry: { enabled: "true" as unknown as boolean }, egress_policy: "" }, false],
+  ])("%s", (_name, policy, fallback) => {
+    const plain = mergeConfigs(jobConfig(), policy);
+    const { config, egressFallback } = mergeNamedPolicy(jobConfig(), policy);
+    expect(egressFallback).toBe(fallback);
+    expect({ ...config, egress_policy: plain.egress_policy }).toStrictEqual(plain);
+    expect(config.egress_policy).toBe(fallback ? "audit" : plain.egress_policy);
   });
 });
 
-describe("namedPolicyEgressFallback", () => {
-  test("a policy that only enables secure-registry falls back to audit", () => {
-    expect(
-      namedPolicyEgressFallback({ egress_policy: "", allowed_endpoints: [], secure_registry: { enabled: true } })
-    ).toBe(true);
-  });
-
-  test.each([
-    ["secure-registry with egress rules", { egress_policy: "block", secure_registry: { enabled: true } }],
-    ["secure-registry with endpoints only", { egress_policy: "", allowed_endpoints: ["github.com:443"], secure_registry: { enabled: true } }],
-    ["secure-registry disabled", { egress_policy: "", allowed_endpoints: [], secure_registry: { enabled: false } }],
-    ["no secure-registry block", { egress_policy: "", allowed_endpoints: [] }],
-  ])("%s is merged as before", (_name, policy) => {
-    expect(namedPolicyEgressFallback(policy)).toBe(false);
-  });
+test("mergeNamedPolicy keeps endpoints the job set as inputs", () => {
+  const job = { ...jobConfig(), allowed_endpoints: "github.com:443" };
+  const { config, egressFallback } = mergeNamedPolicy(job, { ...SR, egress_policy: "", allowed_endpoints: [] });
+  expect(egressFallback).toBe(true);
+  expect(config).toStrictEqual({ ...jobConfig(), allowed_endpoints: "github.com:443", egress_policy: "audit" });
 });
