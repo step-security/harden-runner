@@ -261,12 +261,20 @@ async function handleMacosCleanup() {
   // Capture system log stream for harden-runner subsystem
   try {
     console.log("\nSystem log stream for io.stepsecurity.harden-runner:");
-    const logStreamOutput = cp.execSync(
-      "log show --predicate 'subsystem == \"io.stepsecurity.harden-runner\"' --info --last 10m",
+    const logStreamOutput = cp.execFileSync(
+      "/usr/bin/log",
+      [
+        "show",
+        "--predicate",
+        'subsystem == "io.stepsecurity.harden-runner"',
+        "--info",
+        "--last",
+        "10m",
+      ],
       {
         encoding: "utf8",
         maxBuffer: 1024 * 1024 * 10, // 10MB buffer
-        timeout: 5000, // 5 seconds timeout
+        timeout: 30000, // 30 seconds timeout
       }
     );
     console.log(redactSignedUrls(logStreamOutput));
