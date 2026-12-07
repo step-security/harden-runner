@@ -109,6 +109,24 @@ Run your workflow. Once completed:
 
 If you enabled Secure Registry, open the **Packages** tab to review this job's package requests, allowed or blocked outcomes, and policy block reasons.
 
+### **Step 3: Choose Which Jobs Write a Job Summary (Optional)**
+
+When a workflow run has several jobs that use Harden-Runner, only the first of those jobs adds the network activity preview to the job markdown summary. This keeps the workflow summary short, and the insights link above still covers every job. Use the `job-summary` input to change this for a job:
+
+| Value | Behavior |
+| --- | --- |
+| `auto` (default) | Adds the network activity preview for the first job in the workflow run that uses Harden-Runner. |
+| `always` | Adds the network activity preview for this job, even when it is not the first one. |
+| `never` | Adds nothing to the job summary for this job, including the Secure Registry section. |
+
+For example, to add the preview for a deployment job that runs after other jobs in the workflow, set the input on the Harden-Runner step of that job:
+
+```yaml
+with:
+  egress-policy: audit
+  job-summary: always
+```
+
 </details>
 
 ---

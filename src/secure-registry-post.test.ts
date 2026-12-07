@@ -382,6 +382,16 @@ describe("finishSecureRegistry", () => {
     expect(logged()).toContain("2 version(s) blocked");
   });
 
+  test("leaves the job summary alone when asked not to write it", async () => {
+    mockFetchSequence([jsonResponse(200, SUMMARY), noContent()]);
+    await finishSecureRegistry(false);
+
+    expect(fetchCalls.map((c) => c.url)).toEqual([SUMMARY_URL, REVOKE_URL]);
+    expect(fs.readFileSync(summaryFile, "utf8")).toBe("");
+    expect(logged()).toContain("secure-registry: 1 package(s) held, 2 version(s) blocked");
+    expect(logged()).not.toContain("see the job summary");
+  });
+
   test("only revokes when npm was not configured", async () => {
     delete process.env.STATE_srRegistryUrl;
     mockFetchSequence([noContent()]);

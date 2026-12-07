@@ -32036,10 +32036,32 @@ const processLogLine = (line, tableEntries) => {
         }
     }
 };
+// Resolves the job-summary input. An unrecognized value falls back to auto
+// with a warning, so a typo cannot fail the job from the post step.
+function getJobSummaryMode(input = core.getInput("job-summary")) {
+    const mode = input.trim().toLowerCase();
+    switch (mode) {
+        case "":
+        case "auto":
+            return "auto";
+        case "always":
+        case "never":
+            return mode;
+        default:
+            core.warning(`job-summary must be auto, always or never, got "${input}". Defaulting to auto.`);
+            return "auto";
+    }
+}
+// auto follows the API, which picks one job per workflow run (the first one
+// to start monitoring) to write the summary, so a run with many jobs gets a
+// single entry. always and never override that choice for this job.
 function addSummary() {
-    return __awaiter(this, void 0, void 0, function* () {
+    return __awaiter(this, arguments, void 0, function* (mode = "auto") {
         var _a;
-        if (process.env.STATE_addSummary !== "true") {
+        if (mode === "never") {
+            return;
+        }
+        if (mode === "auto" && process.env.STATE_addSummary !== "true") {
             return;
         }
         const correlation_id = process.env.STATE_correlation_id;
