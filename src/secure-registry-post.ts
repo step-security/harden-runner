@@ -235,7 +235,7 @@ export async function revokeToken(token: string): Promise<void> {
   }
 }
 
-async function reportRun(state: PostState & { registryUrl: string }) {
+async function reportRun(state: PostState & { registryUrl: string }, writeJobSummary: boolean) {
   const override = registryOverride(process.env, state.registryUrl);
   if (override) {
     core.notice(
@@ -260,17 +260,18 @@ async function reportRun(state: PostState & { registryUrl: string }) {
   core.info(
     isEmpty(summary)
       ? "secure-registry: no package versions were held or blocked"
-      : `secure-registry: ${summary.held.length} package(s) held, ${summary.blocked.length} version(s) blocked${wouldBlock}, see the job summary`
+      : `secure-registry: ${summary.held.length} package(s) held, ${summary.blocked.length} version(s) blocked${wouldBlock}${writeJobSummary ? ", see the job summary" : ""}`
   );
-  if (summary.markdown) {
+  if (writeJobSummary && summary.markdown) {
     await core.summary.addRaw(summary.markdown, true).write();
   }
 }
 
 // Reports what secure-registry did in this job, then revokes the run token.
 // Skips quietly when the pre step configured nothing, and never fails the
-// job.
-export async function finishSecureRegistry(): Promise<void> {
+// job. writeJobSummary is false when the job-summary input is never: the
+// counts are still logged, but nothing is added to the job summary.
+export async function finishSecureRegistry(writeJobSummary = true): Promise<void> {
   const state = readPostState(process.env);
   if (!state) {
     return;
@@ -280,7 +281,7 @@ export async function finishSecureRegistry(): Promise<void> {
 
   try {
     if (state.registryUrl) {
-      await reportRun({ ...state, registryUrl: state.registryUrl });
+      await reportRun({ ...state, registryUrl: state.registryUrl }, writeJobSummary);
     }
   } catch (e) {
     core.info(`secure-registry: post-step report failed: ${e instanceof Error ? e.message : e}`);

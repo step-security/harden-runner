@@ -63,8 +63,37 @@ export const processLogLine = (
   }
 };
 
-export async function addSummary() {
-  if (process.env.STATE_addSummary !== "true") {
+export type JobSummaryMode = "auto" | "always" | "never";
+
+// Resolves the job-summary input. An unrecognized value falls back to auto
+// with a warning, so a typo cannot fail the job from the post step.
+export function getJobSummaryMode(
+  input: string = core.getInput("job-summary")
+): JobSummaryMode {
+  const mode = input.trim().toLowerCase();
+  switch (mode) {
+    case "":
+    case "auto":
+      return "auto";
+    case "always":
+    case "never":
+      return mode;
+    default:
+      core.warning(
+        `job-summary must be auto, always or never, got "${input}". Defaulting to auto.`
+      );
+      return "auto";
+  }
+}
+
+// auto follows the API, which picks one job per workflow run (the first one
+// to start monitoring) to write the summary, so a run with many jobs gets a
+// single entry. always and never override that choice for this job.
+export async function addSummary(mode: JobSummaryMode = "auto") {
+  if (mode === "never") {
+    return;
+  }
+  if (mode === "auto" && process.env.STATE_addSummary !== "true") {
     return;
   }
 

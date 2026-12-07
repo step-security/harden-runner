@@ -26,9 +26,11 @@ process.on("unhandledRejection", (reason) => {
     return;
   }
 
+  const jobSummary = common.getJobSummaryMode();
+
   // Before the early returns below: the pre step configures npm in container
   // and ubuntu-slim jobs too, and its token must be revoked there as well.
-  await finishSecureRegistry();
+  await finishSecureRegistry(jobSummary !== "never");
 
   if (!isPlatformSupported(process.platform)) {
     console.log(common.UNSUPPORTED_RUNNER_MESSAGE);
@@ -92,7 +94,7 @@ process.on("unhandledRejection", (reason) => {
   }
 
   try {
-    await common.addSummary();
+    await common.addSummary(jobSummary);
   } catch (exception) {
     console.log(exception);
   }

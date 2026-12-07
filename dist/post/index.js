@@ -32044,10 +32044,32 @@ const processLogLine = (line, tableEntries) => {
         }
     }
 };
+// Resolves the job-summary input. An unrecognized value falls back to auto
+// with a warning, so a typo cannot fail the job from the post step.
+function getJobSummaryMode(input = lib_core.getInput("job-summary")) {
+    const mode = input.trim().toLowerCase();
+    switch (mode) {
+        case "":
+        case "auto":
+            return "auto";
+        case "always":
+        case "never":
+            return mode;
+        default:
+            lib_core.warning(`job-summary must be auto, always or never, got "${input}". Defaulting to auto.`);
+            return "auto";
+    }
+}
+// auto follows the API, which picks one job per workflow run (the first one
+// to start monitoring) to write the summary, so a run with many jobs gets a
+// single entry. always and never override that choice for this job.
 function addSummary() {
-    return __awaiter(this, void 0, void 0, function* () {
+    return __awaiter(this, arguments, void 0, function* (mode = "auto") {
         var _a;
-        if (process.env.STATE_addSummary !== "true") {
+        if (mode === "never") {
+            return;
+        }
+        if (mode === "auto" && process.env.STATE_addSummary !== "true") {
             return;
         }
         const correlation_id = process.env.STATE_correlation_id;
@@ -32582,7 +32604,7 @@ function revokeToken(token) {
         }
     });
 }
-function reportRun(state) {
+function reportRun(state, writeJobSummary) {
     return secure_registry_post_awaiter(this, void 0, void 0, function* () {
         const override = registryOverride(process.env, state.registryUrl);
         if (override) {
@@ -32604,17 +32626,18 @@ function reportRun(state) {
         const wouldBlock = summary.wouldBlock.length ? `, ${summary.wouldBlock.length} would be blocked in enforce mode` : "";
         lib_core.info(isEmpty(summary)
             ? "secure-registry: no package versions were held or blocked"
-            : `secure-registry: ${summary.held.length} package(s) held, ${summary.blocked.length} version(s) blocked${wouldBlock}, see the job summary`);
-        if (summary.markdown) {
+            : `secure-registry: ${summary.held.length} package(s) held, ${summary.blocked.length} version(s) blocked${wouldBlock}${writeJobSummary ? ", see the job summary" : ""}`);
+        if (writeJobSummary && summary.markdown) {
             yield lib_core.summary.addRaw(summary.markdown, true).write();
         }
     });
 }
 // Reports what secure-registry did in this job, then revokes the run token.
 // Skips quietly when the pre step configured nothing, and never fails the
-// job.
+// job. writeJobSummary is false when the job-summary input is never: the
+// counts are still logged, but nothing is added to the job summary.
 function finishSecureRegistry() {
-    return secure_registry_post_awaiter(this, void 0, void 0, function* () {
+    return secure_registry_post_awaiter(this, arguments, void 0, function* (writeJobSummary = true) {
         const state = readPostState(process.env);
         if (!state) {
             return;
@@ -32623,7 +32646,7 @@ function finishSecureRegistry() {
         lib_core.setSecret(state.token);
         try {
             if (state.registryUrl) {
-                yield reportRun(Object.assign(Object.assign({}, state), { registryUrl: state.registryUrl }));
+                yield reportRun(Object.assign(Object.assign({}, state), { registryUrl: state.registryUrl }), writeJobSummary);
             }
         }
         catch (e) {
@@ -32671,9 +32694,10 @@ process.on("unhandledRejection", (reason) => {
         console.log("Skipping harden-runner: custom property 'skip-harden-runner' is set to 'true'");
         return;
     }
+    const jobSummary = getJobSummaryMode();
     // Before the early returns below: the pre step configures npm in container
     // and ubuntu-slim jobs too, and its token must be revoked there as well.
-    yield finishSecureRegistry();
+    yield finishSecureRegistry(jobSummary !== "never");
     if (!isPlatformSupported(process.platform)) {
         console.log(UNSUPPORTED_RUNNER_MESSAGE);
         return;
@@ -32727,7 +32751,7 @@ process.on("unhandledRejection", (reason) => {
             break;
     }
     try {
-        yield addSummary();
+        yield addSummary(jobSummary);
     }
     catch (exception) {
         console.log(exception);

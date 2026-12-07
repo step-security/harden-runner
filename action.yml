@@ -32,6 +32,10 @@ inputs:
     description: "Disable file monitoring"
     required: false
     default: "false"
+  job-summary:
+    description: "Controls whether Harden-Runner writes to the job summary of this job, can be auto, always or never. auto (default) writes the network activity summary for only one job per workflow run, the first job in which Harden-Runner runs, to keep the workflow summary short. always writes it for this job even when it is not the first one. never writes nothing for this job, including the secure-registry section. Insights for every job stay available on the insights page linked in the job log."
+    required: false
+    default: "auto"
   policy:
     description: "Policy name to be used from the policy store. Requires id-token: write permission."
     required: false
