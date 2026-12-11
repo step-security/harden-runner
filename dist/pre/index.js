@@ -85614,12 +85614,28 @@ var monitor_awaiter = (undefined && undefined.__awaiter) || function (thisArg, _
     });
 };
 
-// Posts to the /monitor endpoint, making up to 3 attempts with a 3s timeout each.
+const DEFAULT_MONITOR_TIMEOUT_MS = 3000;
+const MAX_MONITOR_TIMEOUT_MS = 60000;
+// Parses the monitor-timeout input. An empty value gives the default; anything
+// other than a whole number of milliseconds from 1 to MAX_MONITOR_TIMEOUT_MS
+// is an error.
+function parseMonitorTimeout(input) {
+    const value = input.trim();
+    if (value === "")
+        return DEFAULT_MONITOR_TIMEOUT_MS;
+    const ms = /^\d+$/.test(value) ? Number(value) : NaN;
+    if (!Number.isSafeInteger(ms) || ms < 1 || ms > MAX_MONITOR_TIMEOUT_MS) {
+        throw new Error(`monitor-timeout must be a whole number of milliseconds from 1 to ${MAX_MONITOR_TIMEOUT_MS}, got "${input}"`);
+    }
+    return ms;
+}
+// Posts to the /monitor endpoint, making up to 3 attempts with a timeout of
+// timeoutMs each (3s by default).
 // A timeout, a network error, or a status other than 200/409 is retried. 200 and
 // 409 (Harden Runner unavailable) are final. Returns the last response received,
 // or undefined if no attempt got a response.
-function postMonitor(url, body, apiUrl) {
-    return monitor_awaiter(this, void 0, void 0, function* () {
+function postMonitor(url_1, body_1, apiUrl_1) {
+    return monitor_awaiter(this, arguments, void 0, function* (url, body, apiUrl, timeoutMs = DEFAULT_MONITOR_TIMEOUT_MS) {
         let resp;
         for (let retry = 0; retry < 3; retry++) {
             try {
@@ -85627,7 +85643,7 @@ function postMonitor(url, body, apiUrl) {
                     method: "POST",
                     headers: { "content-type": "application/json" },
                     body: JSON.stringify(body),
-                    signal: AbortSignal.timeout(3000),
+                    signal: AbortSignal.timeout(timeoutMs),
                 });
                 if (resp.status === 200 || String(resp.status) === STATUS_HARDEN_RUNNER_UNAVAILABLE)
                     break;
@@ -86810,6 +86826,7 @@ function resolveCacheHost() {
             server_name: lib_core.getInput("server-name"),
             is_ghes: isGHES(),
         };
+        const monitorTimeout = parseMonitorTimeout(lib_core.getInput("monitor-timeout"));
         if (confg.api_key !== "") {
             lib_core.setSecret(confg.api_key);
         }
@@ -86988,7 +87005,7 @@ function resolveCacheHost() {
                     confg.repo = getGHESRepo(confg);
                 }
                 else {
-                    yield callMonitorEndpoint(api_url, confg);
+                    yield callMonitorEndpoint(api_url, confg, monitorTimeout);
                 }
                 const bravoConfigStr = JSON.stringify(buildBravoConfig(confg, ghesSelfHosted));
                 switch (process.platform) {
@@ -87056,7 +87073,7 @@ function resolveCacheHost() {
                 job: process.env["GITHUB_JOB"],
             };
             const url = `${api_url}/github/${process.env["GITHUB_REPOSITORY"]}/actions/runs/${process.env["GITHUB_RUN_ID"]}/monitor`;
-            const resp = yield postMonitor(url, monitorRequestData, api_url);
+            const resp = yield postMonitor(url, monitorRequestData, api_url, monitorTimeout);
             if (!resp)
                 throw new Error("no response from monitor endpoint after 3 attempts");
             statusCode = resp.status;
@@ -87168,7 +87185,7 @@ function setup_sleep(ms) {
         setTimeout(resolve, ms);
     });
 }
-function callMonitorEndpoint(api_url, confg) {
+function callMonitorEndpoint(api_url, confg, monitorTimeout) {
     return setup_awaiter(this, void 0, void 0, function* () {
         let statusCode;
         let addSummary = "false";
@@ -87178,7 +87195,7 @@ function callMonitorEndpoint(api_url, confg) {
                 job: process.env["GITHUB_JOB"],
             };
             const url = `${api_url}/github/${process.env["GITHUB_REPOSITORY"]}/actions/runs/${process.env["GITHUB_RUN_ID"]}/monitor`;
-            const resp = yield postMonitor(url, monitorRequestData, api_url);
+            const resp = yield postMonitor(url, monitorRequestData, api_url, monitorTimeout);
             if (!resp)
                 throw new Error("no response from monitor endpoint after 3 attempts");
             statusCode = resp.status;
