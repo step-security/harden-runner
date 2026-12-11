@@ -88,6 +88,15 @@ To integrate Harden-Runner, follow these steps:
 
 `secure-registry: true` enables [Secure Registry](#secure-registry), which applies a cooldown to new releases and blocks known compromised packages. It is free for public repositories using GitHub-hosted runners with Harden-Runner.
 
+When the job starts, Harden-Runner makes up to three attempts to reach the StepSecurity API, and each attempt times out after 3000 ms. If the log shows `error in connecting to https://agent.api.stepsecurity.io/v1 (attempt 1/3): TimeoutError`, set `monitor-timeout` to a longer value in milliseconds, from 1 to 60000:
+
+```yaml
+- uses: step-security/harden-runner@v2
+  with:
+    egress-policy: audit
+    monitor-timeout: 10000
+```
+
 **Tip**: Automate this step by pasting your workflow into the [StepSecurity online tool](https://app.stepsecurity.io/secure-workflow)
 <details>
 <summary>Click to view the full Getting Started Guide</summary>

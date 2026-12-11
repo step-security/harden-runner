@@ -1,4 +1,4 @@
-import { postMonitor } from "./monitor";
+import { DEFAULT_MONITOR_TIMEOUT_MS, parseMonitorTimeout, postMonitor } from "./monitor";
 
 const ORIGINAL_FETCH = globalThis.fetch;
 const URL = "https://api.example.com/v1/github/o/r/actions/runs/1/monitor";
@@ -116,6 +116,24 @@ describe("postMonitor", () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
+  test("uses a 3000 ms timeout for each attempt by default", async () => {
+    const timeoutSpy = jest.spyOn(AbortSignal, "timeout");
+    mockFetchSequence(503, 503, 503);
+
+    await postMonitor(URL, BODY, API_URL);
+
+    expect(timeoutSpy.mock.calls).toEqual([[3000], [3000], [3000]]);
+  });
+
+  test("uses the given timeout for each attempt", async () => {
+    const timeoutSpy = jest.spyOn(AbortSignal, "timeout");
+    mockFetchSequence(timeoutError(), 200);
+
+    await postMonitor(URL, BODY, API_URL, 10000);
+
+    expect(timeoutSpy.mock.calls).toEqual([[10000], [10000]]);
+  });
+
   test("logs each failed attempt with its attempt number", async () => {
     mockFetchSequence(503, networkError(), 200);
 
@@ -127,4 +145,25 @@ describe("postMonitor", () => {
       `error in connecting to ${API_URL} (attempt 2/3): TypeError: fetch failed`,
     ]);
   });
+});
+
+describe("parseMonitorTimeout", () => {
+  test("returns the default for an empty value", () => {
+    expect(parseMonitorTimeout("")).toBe(DEFAULT_MONITOR_TIMEOUT_MS);
+    expect(parseMonitorTimeout("  ")).toBe(DEFAULT_MONITOR_TIMEOUT_MS);
+  });
+
+  test("accepts whole milliseconds from 1 to 60000", () => {
+    expect(parseMonitorTimeout("1")).toBe(1);
+    expect(parseMonitorTimeout("10000")).toBe(10000);
+    expect(parseMonitorTimeout(" 15000 ")).toBe(15000);
+    expect(parseMonitorTimeout("60000")).toBe(60000);
+  });
+
+  test.each(["0", "-1", "1.5", "1e4", "abc", "10s", "60001", "99999999999999999999"])(
+    "rejects %p",
+    (input) => {
+      expect(() => parseMonitorTimeout(input)).toThrow("monitor-timeout must be a whole number of milliseconds");
+    }
+  );
 });

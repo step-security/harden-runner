@@ -31,7 +31,7 @@ import { getCacheServiceVersion } from "@actions/cache/lib/internal/config";
 
 import * as utils from "@actions/cache/lib/internal/cacheUtils";
 import { isARCRunner, sendAllowedEndpoints } from "./arc-runner";
-import { postMonitor } from "./monitor";
+import { parseMonitorTimeout, postMonitor } from "./monitor";
 import {
   STEPSECURITY_API_URL,
   STEPSECURITY_TELEMETRY_URL,
@@ -212,6 +212,8 @@ async function resolveCacheHost(): Promise<string | undefined> {
       server_name: core.getInput("server-name"),
       is_ghes: common.isGHES(),
     };
+
+    const monitorTimeout = parseMonitorTimeout(core.getInput("monitor-timeout"));
 
     if (confg.api_key !== "") {
       core.setSecret(confg.api_key);
@@ -435,7 +437,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
           console.log(`[StepSecurity] Generated job correlationId for self-hosted agent: ${confg.correlation_id}`);
           confg.repo = getGHESRepo(confg);
         } else {
-          await callMonitorEndpoint(api_url, confg);
+          await callMonitorEndpoint(api_url, confg, monitorTimeout);
         }
         const bravoConfigStr = JSON.stringify(buildBravoConfig(confg, ghesSelfHosted));
         switch (process.platform) {
@@ -511,7 +513,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
         job: process.env["GITHUB_JOB"],
       };
       const url = `${api_url}/github/${process.env["GITHUB_REPOSITORY"]}/actions/runs/${process.env["GITHUB_RUN_ID"]}/monitor`;
-      const resp = await postMonitor(url, monitorRequestData, api_url);
+      const resp = await postMonitor(url, monitorRequestData, api_url, monitorTimeout);
       if (!resp) throw new Error("no response from monitor endpoint after 3 attempts");
 
       statusCode = resp.status;
@@ -652,7 +654,7 @@ export function sleep(ms: number) {
   });
 }
 
-async function callMonitorEndpoint(api_url: string, confg: Configuration) {
+async function callMonitorEndpoint(api_url: string, confg: Configuration, monitorTimeout: number) {
   let statusCode: number | undefined;
   let addSummary = "false";
   try {
@@ -661,7 +663,7 @@ async function callMonitorEndpoint(api_url: string, confg: Configuration) {
       job: process.env["GITHUB_JOB"],
     };
     const url = `${api_url}/github/${process.env["GITHUB_REPOSITORY"]}/actions/runs/${process.env["GITHUB_RUN_ID"]}/monitor`;
-    const resp = await postMonitor(url, monitorRequestData, api_url);
+    const resp = await postMonitor(url, monitorRequestData, api_url, monitorTimeout);
     if (!resp) throw new Error("no response from monitor endpoint after 3 attempts");
     statusCode = resp.status;
     if (resp.ok) {
