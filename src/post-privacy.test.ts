@@ -157,7 +157,7 @@ test("public macOS installs alongside the TLS lookup and waits for it on failure
 
 test.each([
   [{ visibility: "public" }, "true", false],
-  [{ private: false }, "true", false],
+  [{ private: false }, "true", true],
   [{ visibility: "public" }, "false", true],
   [{ visibility: "public" }, undefined, true],
   [{ visibility: "private" }, "true", true],

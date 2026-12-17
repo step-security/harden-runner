@@ -85200,9 +85200,7 @@ var __awaiter = (undefined && undefined.__awaiter) || function (thisArg, _argume
 
 
 function isPublicRepository(repository) {
-    return (repository === null || repository === void 0 ? void 0 : repository.visibility) == null
-        ? (repository === null || repository === void 0 ? void 0 : repository.private) === false
-        : repository.visibility === "public";
+    return (repository === null || repository === void 0 ? void 0 : repository.visibility) === "public";
 }
 function printInfo(web_url) {
     let repository = process.env["GITHUB_REPOSITORY"];

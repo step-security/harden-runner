@@ -3,9 +3,7 @@ import { STEPSECURITY_API_URL, STEPSECURITY_WEB_URL } from "./configs";
 import { getAnnotationLogs } from "./utils";
 
 export function isPublicRepository(repository?: Record<string, unknown>): boolean {
-  return repository?.visibility == null
-    ? repository?.private === false
-    : repository.visibility === "public";
+  return repository?.visibility === "public";
 }
 
 export function printInfo(web_url) {
