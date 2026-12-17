@@ -32001,6 +32001,11 @@ var __awaiter = (undefined && undefined.__awaiter) || function (thisArg, _argume
 
 
 
+function isPublicRepository(repository) {
+    return (repository === null || repository === void 0 ? void 0 : repository.visibility) == null
+        ? (repository === null || repository === void 0 ? void 0 : repository.private) === false
+        : repository.visibility === "public";
+}
 function printInfo(web_url) {
     let repository = process.env["GITHUB_REPOSITORY"];
     if (common_isGHES()) {
@@ -32187,27 +32192,36 @@ function isTLSEnabled(owner) {
         }
         const tlsStatusEndpoint = `${STEPSECURITY_API_URL}/github/${tlsStatusOwner}/actions/tls-inspection-status`;
         core.info(`[!] Checking TLS_STATUS: ${owner}`);
+        let isTLS = true;
         try {
             const resp = yield fetch(tlsStatusEndpoint, {
                 signal: AbortSignal.timeout(3000),
             });
             if (resp.status === 200) {
                 core.info(`[!] TLS_ENABLED: ${owner}`);
-                return true;
             }
-            // The API answers 403 when TLS inspection is not enabled. Any other
-            // status (429, 5xx, ...) means the API could not answer, not "disabled".
-            if (resp.status === 403) {
+            else if (resp.status === 403) {
+                // Only 403 confirms that inspection is disabled.
+                isTLS = false;
                 core.info(`[!] TLS_NOT_ENABLED: ${owner}`);
-                return false;
             }
-            core.info(`[!] TLS_STATUS returned ${resp.status}. Defaulting to TLS enabled.`);
-            return true;
+            else {
+                core.info(`[!] TLS_STATUS returned ${resp.status}. Defaulting to TLS enabled.`);
+            }
         }
-        catch (e) {
+        catch (_a) {
             core.info(`[!] Unable to check TLS_STATUS. Defaulting to TLS enabled.`);
-            return true;
         }
+        // Leave explicit false to the Linux installer: the main step uses it on ARM64.
+        if (!isTLS)
+            return false;
+        try {
+            core.saveState("isTLS", true);
+        }
+        catch (_b) {
+            core.warning("Could not record TLS state for post-step diagnostics.");
+        }
+        return true;
     });
 }
 function isGithubHosted() {

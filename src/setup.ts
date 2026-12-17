@@ -153,6 +153,9 @@ async function resolveCacheHost(): Promise<string | undefined> {
   }
 }
 
+const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository) &&
+  !(process.platform === "win32" && process.arch === "arm64");
+
 (async () => {
   try {
     console.log("[harden-runner] pre-step");
@@ -335,10 +338,13 @@ async function resolveCacheHost(): Promise<string | undefined> {
       );
     }
 
+    let tlsStatus: Promise<boolean> | undefined;
+    const getTLSStatus = () => (tlsStatus ??= isTLSEnabled(context.repo.owner));
+
     // The deny list is an enterprise (TLS) tier feature. The non-TLS agent
     // does not understand denied_endpoints and would treat this config as
     // block with an empty allow list, blocking all egress.
-    if (isDenyListMode && !(await isTLSEnabled(context.repo.owner))) {
+    if (isDenyListMode && !(await getTLSStatus())) {
       core.info(
         "denied-endpoints is supported on the enterprise tier only. Ignoring denied-endpoints for this run."
       );
@@ -447,7 +453,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
             return;
           }
           case "linux":
-            await installAgentForBravo(context.repo.owner, bravoConfigStr, thirdPartyProvider);
+            await installAgentForBravo(bravoConfigStr, thirdPartyProvider, getTLSStatus);
             return;
         }
       }
@@ -466,7 +472,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
           core.info("deploy-on-self-hosted-vm is only supported on Linux. Skipping agent deployment.");
         } else {
           core.info("deploy-on-self-hosted-vm is enabled. Installing agent on self-hosted runner.");
-          await installAgentForSelfHosted(context.repo.owner, confg);
+          await installAgentForSelfHosted(context.repo.owner, confg, getTLSStatus);
         }
       } else {
         if (confg.deploy_on_self_hosted_vm && inContainer) {
@@ -475,6 +481,18 @@ async function resolveCacheHost(): Promise<string | undefined> {
         if (confg.deploy_on_self_hosted_vm && alreadyInstalled) {
           core.info("Agent already installed on self-hosted runner, skipping installation.");
         }
+      }
+
+      if (
+        !tlsStatus && !confg.deploy_on_self_hosted_vm &&
+        confg.is_ghes && confg.customer && confg.server_name && needsPostTLSStatus
+      ) {
+        // Without the deploy flag, GHES cleanup can still see an agent directory.
+        // An existing directory need not contain agent.status.
+        const agentDir = process.platform === "linux" ? "/home/agent"
+          : process.platform === "darwin" ? "/opt/step-security"
+          : process.env.STATE_agentDir || "C:\\agent";
+        if (alreadyInstalled || fs.existsSync(agentDir)) await getTLSStatus();
       }
 
       if (confg.egress_policy === "block" && !confg.deploy_on_self_hosted_vm) {
@@ -500,6 +518,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
 
     if (isGithubHosted() && isAgentInstalled(process.platform)) {
       console.log("Agent already installed, skipping installation");
+      if (needsPostTLSStatus) await getTLSStatus();
       return;
     }
 
@@ -583,6 +602,11 @@ async function resolveCacheHost(): Promise<string | undefined> {
     let logFile = "";
     let agentInstalled = false;
 
+    // Start the diagnostics-only lookup without delaying macOS/Windows installation.
+    const postTLSStatus = needsPostTLSStatus && !confg.deploy_on_self_hosted_vm && process.platform !== "linux"
+      ? getTLSStatus()
+      : undefined;
+
     switch (process.platform) {
       case "linux":
         statusFile = "/home/agent/agent.status";
@@ -591,13 +615,12 @@ async function resolveCacheHost(): Promise<string | undefined> {
         cp.execSync("sudo mkdir -p /home/agent");
         chownForFolder(getRunnerUser(), "/home/agent");
 
-        let isTLS = await isTLSEnabled(context.repo.owner);
-        agentInstalled = await installAgent(isTLS, configStr);
+        agentInstalled = await installAgent(await getTLSStatus(), configStr);
 
         break;
       case "win32":
         core.info("Installing Windows Agent...");
-        agentInstalled = await installWindowsAgent(configStr);
+        agentInstalled = await installWithTLSStatus(installWindowsAgent(configStr), postTLSStatus);
 
         const agentDir = process.env.STATE_agentDir || "C:\\agent";
         statusFile = path.join(agentDir, "agent.status");
@@ -605,7 +628,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
 
         break;
       case "darwin":
-        const installed = await installMacosAgent(configStr);
+        const installed = await installWithTLSStatus(installMacosAgent(configStr), postTLSStatus);
         if (!installed) {
           core.warning("😭 macos agent installation failed");
         }
@@ -652,6 +675,17 @@ export function sleep(ms: number) {
   });
 }
 
+async function installWithTLSStatus(
+  installation: Promise<boolean>,
+  tlsStatus?: Promise<boolean>
+): Promise<boolean> {
+  try {
+    return await installation;
+  } finally {
+    await tlsStatus;
+  }
+}
+
 async function callMonitorEndpoint(api_url: string, confg: Configuration) {
   let statusCode: number | undefined;
   let addSummary = "false";
@@ -678,7 +712,11 @@ async function callMonitorEndpoint(api_url: string, confg: Configuration) {
   fs.appendFileSync(process.env.GITHUB_STATE, `correlation_id=${confg.correlation_id}${EOL}`, { encoding: "utf8" });
 }
 
-export async function installAgentForSelfHosted(owner: string, confg: Configuration) {
+export async function installAgentForSelfHosted(
+  owner: string,
+  confg: Configuration,
+  getTLSStatus: () => Promise<boolean>
+) {
   try {
     console.log("Installing Harden Runner agent for self-hosted runner");
 
@@ -686,7 +724,7 @@ export async function installAgentForSelfHosted(owner: string, confg: Configurat
       return;
     }
 
-    let isTLS = await isTLSEnabled(owner);
+    const isTLS = await getTLSStatus();
 
     if (!isTLS) {
       console.log("TLS is not enabled for this organization. Agent installation skipped for self-hosted runner.");
@@ -759,15 +797,14 @@ export async function installAgentForSelfHosted(owner: string, confg: Configurat
 }
 
 export async function installAgentForBravo(
-  owner: string,
   bravoConfigStr: string,
-  provider: ThirdPartyRunnerProvider
+  provider: ThirdPartyRunnerProvider,
+  getTLSStatus: () => Promise<boolean>
 ) {
   try {
     console.log("Installing Harden Runner bravo agent for third-party runner");
 
-    let isTLS = await isTLSEnabled(owner);
-
+    const isTLS = await getTLSStatus();
     if (!isTLS) {
       console.log("TLS is not enabled for this organization. Bravo agent installation skipped.");
       return;
