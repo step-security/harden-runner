@@ -32192,36 +32192,27 @@ function isTLSEnabled(owner) {
         }
         const tlsStatusEndpoint = `${STEPSECURITY_API_URL}/github/${tlsStatusOwner}/actions/tls-inspection-status`;
         core.info(`[!] Checking TLS_STATUS: ${owner}`);
-        let isTLS = true;
         try {
             const resp = yield fetch(tlsStatusEndpoint, {
                 signal: AbortSignal.timeout(3000),
             });
             if (resp.status === 200) {
                 core.info(`[!] TLS_ENABLED: ${owner}`);
+                return true;
             }
-            else if (resp.status === 403) {
-                // Only 403 confirms that inspection is disabled.
-                isTLS = false;
+            // The API answers 403 when TLS inspection is not enabled. Any other
+            // status (429, 5xx, ...) means the API could not answer, not "disabled".
+            if (resp.status === 403) {
                 core.info(`[!] TLS_NOT_ENABLED: ${owner}`);
+                return false;
             }
-            else {
-                core.info(`[!] TLS_STATUS returned ${resp.status}. Defaulting to TLS enabled.`);
-            }
+            core.info(`[!] TLS_STATUS returned ${resp.status}. Defaulting to TLS enabled.`);
+            return true;
         }
-        catch (_a) {
+        catch (e) {
             core.info(`[!] Unable to check TLS_STATUS. Defaulting to TLS enabled.`);
+            return true;
         }
-        // Leave explicit false to the Linux installer: the main step uses it on ARM64.
-        if (!isTLS)
-            return false;
-        try {
-            core.saveState("isTLS", true);
-        }
-        catch (_b) {
-            core.warning("Could not record TLS state for post-step diagnostics.");
-        }
-        return true;
     });
 }
 function isGithubHosted() {

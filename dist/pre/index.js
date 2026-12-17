@@ -85671,36 +85671,27 @@ function isTLSEnabled(owner) {
         }
         const tlsStatusEndpoint = `${configs_STEPSECURITY_API_URL}/github/${tlsStatusOwner}/actions/tls-inspection-status`;
         lib_core.info(`[!] Checking TLS_STATUS: ${owner}`);
-        let isTLS = true;
         try {
             const resp = yield fetch(tlsStatusEndpoint, {
                 signal: AbortSignal.timeout(3000),
             });
             if (resp.status === 200) {
                 lib_core.info(`[!] TLS_ENABLED: ${owner}`);
+                return true;
             }
-            else if (resp.status === 403) {
-                // Only 403 confirms that inspection is disabled.
-                isTLS = false;
+            // The API answers 403 when TLS inspection is not enabled. Any other
+            // status (429, 5xx, ...) means the API could not answer, not "disabled".
+            if (resp.status === 403) {
                 lib_core.info(`[!] TLS_NOT_ENABLED: ${owner}`);
+                return false;
             }
-            else {
-                lib_core.info(`[!] TLS_STATUS returned ${resp.status}. Defaulting to TLS enabled.`);
-            }
+            lib_core.info(`[!] TLS_STATUS returned ${resp.status}. Defaulting to TLS enabled.`);
+            return true;
         }
-        catch (_a) {
+        catch (e) {
             lib_core.info(`[!] Unable to check TLS_STATUS. Defaulting to TLS enabled.`);
+            return true;
         }
-        // Leave explicit false to the Linux installer: the main step uses it on ARM64.
-        if (!isTLS)
-            return false;
-        try {
-            lib_core.saveState("isTLS", true);
-        }
-        catch (_b) {
-            lib_core.warning("Could not record TLS state for post-step diagnostics.");
-        }
-        return true;
     });
 }
 function isGithubHosted() {
@@ -86923,12 +86914,10 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
         if (confg.denied_endpoints !== "" && confg.allowed_endpoints !== "") {
             lib_core.info("Both allowed-endpoints and denied-endpoints are set. Only one of them should be set at a time. allowed-endpoints will be honored and denied-endpoints will be ignored.");
         }
-        let tlsStatus;
-        const getTLSStatus = () => (tlsStatus !== null && tlsStatus !== void 0 ? tlsStatus : (tlsStatus = isTLSEnabled(github.context.repo.owner)));
         // The deny list is an enterprise (TLS) tier feature. The non-TLS agent
         // does not understand denied_endpoints and would treat this config as
         // block with an empty allow list, blocking all egress.
-        if (isDenyListMode && !(yield getTLSStatus())) {
+        if (isDenyListMode && !(yield isTLSEnabled(github.context.repo.owner))) {
             lib_core.info("denied-endpoints is supported on the enterprise tier only. Ignoring denied-endpoints for this run.");
             confg.denied_endpoints = "";
             isDenyListMode = false;
@@ -87019,7 +87008,7 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                         return;
                     }
                     case "linux":
-                        yield installAgentForBravo(bravoConfigStr, thirdPartyProvider, getTLSStatus);
+                        yield installAgentForBravo(github.context.repo.owner, bravoConfigStr, thirdPartyProvider);
                         return;
                 }
             }
@@ -87035,7 +87024,7 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                 }
                 else {
                     lib_core.info("deploy-on-self-hosted-vm is enabled. Installing agent on self-hosted runner.");
-                    yield installAgentForSelfHosted(github.context.repo.owner, confg, getTLSStatus);
+                    yield installAgentForSelfHosted(github.context.repo.owner, confg);
                 }
             }
             else {
@@ -87046,7 +87035,7 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                     lib_core.info("Agent already installed on self-hosted runner, skipping installation.");
                 }
             }
-            if (!tlsStatus && !confg.deploy_on_self_hosted_vm &&
+            if (!confg.deploy_on_self_hosted_vm &&
                 confg.is_ghes && confg.customer && confg.server_name && needsPostTLSStatus) {
                 // Without the deploy flag, GHES cleanup can still see an agent directory.
                 // An existing directory need not contain agent.status.
@@ -87054,7 +87043,7 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                     : process.platform === "darwin" ? "/opt/step-security"
                         : process.env.STATE_agentDir || "C:\\agent";
                 if (alreadyInstalled || external_fs_.existsSync(agentDir))
-                    yield getTLSStatus();
+                    yield recordTLSForPost(github.context.repo.owner);
             }
             if (confg.egress_policy === "block" && !confg.deploy_on_self_hosted_vm) {
                 sendAllowedEndpoints(confg.allowed_endpoints);
@@ -87075,8 +87064,9 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
         }
         if (isGithubHosted() && isAgentInstalled(process.platform)) {
             console.log("Agent already installed, skipping installation");
-            if (needsPostTLSStatus)
-                yield getTLSStatus();
+            if (needsPostTLSStatus && !confg.deploy_on_self_hosted_vm) {
+                yield recordTLSForPost(github.context.repo.owner);
+            }
             return;
         }
         let statusCode;
@@ -87141,7 +87131,7 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
         let agentInstalled = false;
         // Start the diagnostics-only lookup without delaying macOS/Windows installation.
         const postTLSStatus = needsPostTLSStatus && !confg.deploy_on_self_hosted_vm && process.platform !== "linux"
-            ? getTLSStatus()
+            ? recordTLSForPost(github.context.repo.owner)
             : undefined;
         switch (process.platform) {
             case "linux":
@@ -87149,7 +87139,8 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                 logFile = "/home/agent/agent.log";
                 external_child_process_.execSync("sudo mkdir -p /home/agent");
                 chownForFolder(getRunnerUser(), "/home/agent");
-                agentInstalled = yield installAgent(yield getTLSStatus(), configStr);
+                let isTLS = yield isTLSEnabled(github.context.repo.owner);
+                agentInstalled = yield installAgent(isTLS, configStr);
                 break;
             case "win32":
                 lib_core.info("Installing Windows Agent...");
@@ -87202,6 +87193,18 @@ function setup_sleep(ms) {
         setTimeout(resolve, ms);
     });
 }
+function recordTLSForPost(owner) {
+    return setup_awaiter(this, void 0, void 0, function* () {
+        if (!(yield isTLSEnabled(owner)))
+            return;
+        try {
+            lib_core.saveState("isTLS", true);
+        }
+        catch (_a) {
+            lib_core.warning("Could not record TLS state for post-step diagnostics.");
+        }
+    });
+}
 function installWithTLSStatus(installation, tlsStatus) {
     return setup_awaiter(this, void 0, void 0, function* () {
         try {
@@ -87241,14 +87244,14 @@ function callMonitorEndpoint(api_url, confg) {
         external_fs_.appendFileSync(process.env.GITHUB_STATE, `correlation_id=${confg.correlation_id}${external_os_.EOL}`, { encoding: "utf8" });
     });
 }
-function installAgentForSelfHosted(owner, confg, getTLSStatus) {
+function installAgentForSelfHosted(owner, confg) {
     return setup_awaiter(this, void 0, void 0, function* () {
         try {
             console.log("Installing Harden Runner agent for self-hosted runner");
             if (confg.is_ghes && !getGHESInputs(confg)) {
                 return;
             }
-            const isTLS = yield getTLSStatus();
+            let isTLS = yield isTLSEnabled(owner);
             if (!isTLS) {
                 console.log("TLS is not enabled for this organization. Agent installation skipped for self-hosted runner.");
                 return;
@@ -87312,11 +87315,11 @@ function installAgentForSelfHosted(owner, confg, getTLSStatus) {
         }
     });
 }
-function installAgentForBravo(bravoConfigStr, provider, getTLSStatus) {
+function installAgentForBravo(owner, bravoConfigStr, provider) {
     return setup_awaiter(this, void 0, void 0, function* () {
         try {
             console.log("Installing Harden Runner bravo agent for third-party runner");
-            const isTLS = yield getTLSStatus();
+            let isTLS = yield isTLSEnabled(owner);
             if (!isTLS) {
                 console.log("TLS is not enabled for this organization. Bravo agent installation skipped.");
                 return;

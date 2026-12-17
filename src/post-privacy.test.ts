@@ -65,18 +65,23 @@ async function runStep(step: "setup" | "cleanup") {
   await flush();
 }
 
-test.each([true, false])("hosted Linux reuses the deny-list TLS decision (%s)", async (tls) => {
-  jest.mocked(core.getInput).mockImplementation((key) => ({
-    "egress-policy": "audit", "denied-endpoints": "example.test",
-  })[key] || "");
-  jest.mocked(isTLSEnabled).mockResolvedValue(tls);
+test.each([[true, false], [false, true]])(
+  "hosted Linux uses the installer TLS check (%s from deny-list, %s for install)",
+  async (denyListTLS, installTLS) => {
+    jest.mocked(core.getInput).mockImplementation((key) => ({
+      "egress-policy": "audit", "denied-endpoints": "example.test",
+    })[key] || "");
+    jest.mocked(isTLSEnabled).mockResolvedValueOnce(denyListTLS).mockResolvedValueOnce(installTLS);
 
-  await runStep("setup");
+    await runStep("setup");
 
-  expect(isTLSEnabled).toHaveBeenCalledTimes(1);
-  expect(installAgent).toHaveBeenCalledWith(tls, expect.any(String));
-  expect(core.setFailed).not.toHaveBeenCalled();
-});
+    expect(isTLSEnabled).toHaveBeenCalledTimes(2);
+    expect(installAgent).toHaveBeenCalledWith(installTLS, expect.any(String));
+    expect(JSON.parse(jest.mocked(installAgent).mock.calls[0][1]).denied_endpoints)
+      .toBe(denyListTLS ? "example.test" : "");
+    expect(core.setFailed).not.toHaveBeenCalled();
+  }
+);
 
 test.each([true, false])("an already-installed hosted agent still checks TLS (%s)", async (tls) => {
   jest.mocked(fs.existsSync).mockImplementation((file) => file === "/home/agent/agent.status");
@@ -86,6 +91,7 @@ test.each([true, false])("an already-installed hosted agent still checks TLS (%s
 
   expect(isTLSEnabled).toHaveBeenCalledTimes(1);
   expect(installAgent).not.toHaveBeenCalled();
+  expect(jest.mocked(core.saveState).mock.calls).toEqual(tls ? [["isTLS", true]] : []);
 });
 
 test("a GitHub-hosted custom VM doesn't look up TLS just for post diagnostics", async () => {
@@ -144,6 +150,7 @@ test("public macOS installs alongside the TLS lookup and waits for it on failure
 
   resolveTLS(true);
   await flush();
+  expect(core.saveState).toHaveBeenCalledWith("isTLS", true);
   expect(core.setFailed).toHaveBeenCalledWith("install failed");
   expect(process.exit).toHaveBeenCalledWith(0);
 });

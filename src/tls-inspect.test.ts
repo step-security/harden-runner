@@ -1,18 +1,11 @@
-import * as core from "@actions/core";
-import { context } from "@actions/github";
 import { STEPSECURITY_API_URL } from "./configs";
 import { isGHES } from "./common";
 import { isTLSEnabled } from "./tls-inspect";
 
-jest.mock("@actions/core", () => ({ ...jest.requireActual("@actions/core"), saveState: jest.fn(), warning: jest.fn() }));
-
 const ORIGINAL_FETCH = globalThis.fetch;
-const ORIGINAL_PAYLOAD = context.payload;
 
 afterEach(() => {
   globalThis.fetch = ORIGINAL_FETCH;
-  context.payload = ORIGINAL_PAYLOAD;
-  jest.resetAllMocks();
   delete process.env.GITHUB_SERVER_URL;
   delete process.env.INPUT_CUSTOMER;
   delete process.env["INPUT_SERVER-NAME"];
@@ -42,29 +35,6 @@ test("tls-inspect not enabled", async () => {
 
   const got = await isTLSEnabled(owner);
   expect(got).toBe(false);
-});
-
-test.each([
-  { visibility: "public", status: 200, isTLS: true },
-  { visibility: "public", status: 403, isTLS: false },
-  { visibility: "public", status: 503, isTLS: true },
-  { visibility: "private", status: 200, isTLS: true },
-  { visibility: "internal", status: 403, isTLS: false },
-  { visibility: undefined, status: 200, isTLS: true },
-])("TLS lookup saves only true regardless of repository visibility (%j)", async ({ visibility, status, isTLS }) => {
-  context.payload = { repository: { name: "repo", owner: { login: "example-org" }, visibility } };
-  mockFetch(async () => new Response("", { status }));
-
-  await expect(isTLSEnabled("example-org")).resolves.toBe(isTLS);
-  expect(jest.mocked(core.saveState).mock.calls).toEqual(isTLS ? [["isTLS", true]] : []);
-});
-
-test("a state write failure does not change the TLS result", async () => {
-  mockFetch(async () => new Response("", { status: 200 }));
-  jest.mocked(core.saveState).mockImplementation(() => { throw new Error("state unavailable"); });
-
-  await expect(isTLSEnabled("example-org")).resolves.toBe(true);
-  expect(core.warning).toHaveBeenCalledTimes(1);
 });
 
 test.each([429, 500, 502, 503, 504, 401, 404])(
