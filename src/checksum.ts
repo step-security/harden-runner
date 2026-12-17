@@ -4,16 +4,16 @@ import * as fs from "fs";
 
 export const CHECKSUMS = {
   tls: {
-    amd64: "f8929cc9bbdfab28add5247c6764d98d21a394743c742b707c0dd1cac12c0101", // v1.10.1
-    arm64: "0e7543a9dede2c5eea8f127b3b760e95ef7a8d2a90a561338cde70b3ec170634", // v1.10.1
+    amd64: "1a013617b57c6c455658f6e4f7ce74599a1d843cbd015a0a6276f415eedfedac", // v1.10.2
+    arm64: "a4b3116b37e512d4e435e435efa6e7cbeb202be463e4c47bcbdc48e2302740d7", // v1.10.2
   },
   non_tls: {
     amd64: "804116410d1a061f68de628c1554aeb5033aa1fb39d8458bc8c14bc4db9d75de", // v0.18.2
     arm64: "c7ca7039e0c4ce062fa6a1e17895975fae9b6f0b76039b3c7bd5f92ce7b6ab50", // v0.18.2
   },
   bravo: {
-    amd64: "403b88a7084d38bd8d2288e24612c4576bf1fca033f6f98421fa9470237c4c4e", // v1.10.1
-    arm64: "61eee9f1bcf6b4d61ccccdf40bea2650f5fde10a588c832a10778c88bedc1825", // v1.10.1
+    amd64: "3e50e7ddb7c45678607987a1871d2e87eae76e1d734a82866116dd4d0f34396b", // v1.10.2
+    arm64: "d94dde8533b5be36a70bcb0da7c7560ac2d9ae1b383e0374d6759e368f7b4d25", // v1.10.2
   },
   darwin: "0e0964799818e8a63cf785bb00d70c3b1eeb9d0d0bfbcace364be7a469ee13aa", // v0.0.9
   windows: {
