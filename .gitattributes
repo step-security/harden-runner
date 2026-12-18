@@ -1,0 +1,6 @@
+* export-ignore
+
+/action.yml -export-ignore
+/LICENSE -export-ignore
+/dist -export-ignore
+/dist/** -export-ignore
