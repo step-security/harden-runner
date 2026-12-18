@@ -153,6 +153,9 @@ async function resolveCacheHost(): Promise<string | undefined> {
   }
 }
 
+const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository) &&
+  !(process.platform === "win32" && process.arch === "arm64");
+
 (async () => {
   try {
     console.log("[harden-runner] pre-step");
@@ -477,6 +480,18 @@ async function resolveCacheHost(): Promise<string | undefined> {
         }
       }
 
+      if (
+        !confg.deploy_on_self_hosted_vm &&
+        confg.is_ghes && confg.customer && confg.server_name && needsPostTLSStatus
+      ) {
+        // Without the deploy flag, GHES cleanup can still see an agent directory.
+        // An existing directory need not contain agent.status.
+        const agentDir = process.platform === "linux" ? "/home/agent"
+          : process.platform === "darwin" ? "/opt/step-security"
+          : process.env.STATE_agentDir || "C:\\agent";
+        if (alreadyInstalled || fs.existsSync(agentDir)) await recordTLSForPost(context.repo.owner);
+      }
+
       if (confg.egress_policy === "block" && !confg.deploy_on_self_hosted_vm) {
         sendAllowedEndpoints(confg.allowed_endpoints);
         await sleep(5000);
@@ -500,6 +515,9 @@ async function resolveCacheHost(): Promise<string | undefined> {
 
     if (isGithubHosted() && isAgentInstalled(process.platform)) {
       console.log("Agent already installed, skipping installation");
+      if (needsPostTLSStatus && !confg.deploy_on_self_hosted_vm) {
+        await recordTLSForPost(context.repo.owner);
+      }
       return;
     }
 
@@ -583,6 +601,11 @@ async function resolveCacheHost(): Promise<string | undefined> {
     let logFile = "";
     let agentInstalled = false;
 
+    // Start the diagnostics-only lookup without delaying macOS/Windows installation.
+    const postTLSStatus = needsPostTLSStatus && !confg.deploy_on_self_hosted_vm && process.platform !== "linux"
+      ? recordTLSForPost(context.repo.owner)
+      : undefined;
+
     switch (process.platform) {
       case "linux":
         statusFile = "/home/agent/agent.status";
@@ -597,7 +620,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
         break;
       case "win32":
         core.info("Installing Windows Agent...");
-        agentInstalled = await installWindowsAgent(configStr);
+        agentInstalled = await installWithTLSStatus(installWindowsAgent(configStr), postTLSStatus);
 
         const agentDir = process.env.STATE_agentDir || "C:\\agent";
         statusFile = path.join(agentDir, "agent.status");
@@ -605,7 +628,7 @@ async function resolveCacheHost(): Promise<string | undefined> {
 
         break;
       case "darwin":
-        const installed = await installMacosAgent(configStr);
+        const installed = await installWithTLSStatus(installMacosAgent(configStr), postTLSStatus);
         if (!installed) {
           core.warning("😭 macos agent installation failed");
         }
@@ -650,6 +673,27 @@ export function sleep(ms: number) {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
+}
+
+async function recordTLSForPost(owner: string): Promise<void> {
+  if (!(await isTLSEnabled(owner))) return;
+
+  try {
+    core.saveState("isTLS", true);
+  } catch {
+    core.warning("Could not record TLS state for post-step diagnostics.");
+  }
+}
+
+async function installWithTLSStatus(
+  installation: Promise<boolean>,
+  tlsStatus?: Promise<void>
+): Promise<boolean> {
+  try {
+    return await installation;
+  } finally {
+    await tlsStatus;
+  }
 }
 
 async function callMonitorEndpoint(api_url: string, confg: Configuration) {

@@ -32009,6 +32009,9 @@ var __awaiter = (undefined && undefined.__awaiter) || function (thisArg, _argume
 
 
 
+function isPublicRepository(repository) {
+    return (repository === null || repository === void 0 ? void 0 : repository.visibility) === "public";
+}
 function printInfo(web_url) {
     let repository = process.env["GITHUB_REPOSITORY"];
     if (common_isGHES()) {
@@ -32664,7 +32667,7 @@ process.on("unhandledRejection", (reason) => {
     lib_core.warning(`Unhandled promise rejection during Post-step: ${detail}`);
 });
 (() => cleanup_awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b;
+    var _a, _b, _c;
     console.log("[harden-runner] post-step");
     const customProperties = ((_b = (_a = github.context === null || github.context === void 0 ? void 0 : github.context.payload) === null || _a === void 0 ? void 0 : _a.repository) === null || _b === void 0 ? void 0 : _b.custom_properties) || {};
     if (customProperties["skip-harden-runner"] === "true") {
@@ -32710,20 +32713,24 @@ process.on("unhandledRejection", (reason) => {
         console.log(HARDEN_RUNNER_UNAVAILABLE_MESSAGE);
         return;
     }
+    const showDiagnostics = !(isPublicRepository((_c = github.context.payload) === null || _c === void 0 ? void 0 : _c.repository) &&
+        (process.env.STATE_isTLS === "true" ||
+            thirdPartyProvider !== null ||
+            lib_core.getInput("deploy-on-self-hosted-vm").toLowerCase() === "true"));
     switch (process.platform) {
         case "linux":
             if (thirdPartyProvider) {
-                yield handleAgentBravoCleanup();
+                yield handleAgentBravoCleanup(showDiagnostics);
             }
             else {
-                yield handleLinuxCleanup();
+                yield handleLinuxCleanup(showDiagnostics);
             }
             break;
         case "win32":
-            yield handleWindowsCleanup();
+            yield handleWindowsCleanup(showDiagnostics);
             break;
         case "darwin":
-            yield handleMacosCleanup();
+            yield handleMacosCleanup(showDiagnostics);
             break;
     }
     try {
@@ -32733,7 +32740,7 @@ process.on("unhandledRejection", (reason) => {
         console.log(exception);
     }
 }))();
-function handleAgentBravoCleanup() {
+function handleAgentBravoCleanup(showDiagnostics) {
     return cleanup_awaiter(this, void 0, void 0, function* () {
         // Non-usr-merged distros (e.g. Debian bullseye) only have /bin/echo.
         const echoBin = external_fs_.existsSync("/usr/bin/echo") ? "/usr/bin/echo" : "/bin/echo";
@@ -32750,10 +32757,13 @@ function handleAgentBravoCleanup() {
                 yield sleep(1000);
             }
             else {
-                console.log(external_fs_.readFileSync(doneFile, "utf-8"));
+                if (showDiagnostics)
+                    console.log(external_fs_.readFileSync(doneFile, "utf-8"));
                 break;
             }
         }
+        if (!showDiagnostics)
+            return;
         const log = "/home/agent/agent.log";
         if (external_fs_.existsSync(log)) {
             console.log("log:");
@@ -32766,7 +32776,7 @@ function handleAgentBravoCleanup() {
         }
     });
 }
-function handleLinuxCleanup() {
+function handleLinuxCleanup(showDiagnostics) {
     return cleanup_awaiter(this, void 0, void 0, function* () {
         // If Pre-step crashed before installing the agent, /home/agent doesn't exist;
         // bail out instead of throwing ENOENT on the writeFileSync below.
@@ -32795,6 +32805,8 @@ function handleLinuxCleanup() {
                 break;
             }
         }
+        if (!showDiagnostics)
+            return;
         const log = "/home/agent/agent.log";
         if (external_fs_.existsSync(log)) {
             console.log("log:");
@@ -32830,7 +32842,7 @@ function handleLinuxCleanup() {
         }
     });
 }
-function handleMacosCleanup() {
+function handleMacosCleanup(showDiagnostics) {
     return cleanup_awaiter(this, void 0, void 0, function* () {
         const post_event = "/opt/step-security/post_event.json";
         // If Pre-step crashed before installing the agent, /opt/step-security doesn't
@@ -32863,6 +32875,8 @@ function handleMacosCleanup() {
                 }
             }
         }
+        if (!showDiagnostics)
+            return;
         let macAgentLog = "/opt/step-security/agent.log";
         if (external_fs_.existsSync(macAgentLog)) {
             console.log("macAgentLog:");
@@ -32887,7 +32901,7 @@ function handleMacosCleanup() {
         }
     });
 }
-function handleWindowsCleanup() {
+function handleWindowsCleanup(showDiagnostics) {
     return cleanup_awaiter(this, void 0, void 0, function* () {
         // windows cleanup
         const agentDir = process.env.STATE_agentDir || "C:\\agent";
@@ -32976,6 +32990,8 @@ function handleWindowsCleanup() {
         catch (error) {
             console.log("warning: error stopping agent process:", error.message);
         }
+        if (!showDiagnostics)
+            return;
         const log = external_path_.join(agentDir, "agent.log");
         if (external_fs_.existsSync(log)) {
             console.log("agent log:");
