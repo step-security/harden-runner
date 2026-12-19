@@ -77,19 +77,26 @@ process.on("unhandledRejection", (reason) => {
     return;
   }
 
+  const showDiagnostics = !(
+    common.isPublicRepository(context.payload?.repository) &&
+    (process.env.STATE_isTLS === "true" ||
+      thirdPartyProvider !== null ||
+      core.getInput("deploy-on-self-hosted-vm").toLowerCase() === "true")
+  );
+
   switch (process.platform) {
     case "linux":
       if (thirdPartyProvider) {
-        await handleAgentBravoCleanup();
+        await handleAgentBravoCleanup(showDiagnostics);
       } else {
-        await handleLinuxCleanup();
+        await handleLinuxCleanup(showDiagnostics);
       }
       break;
     case "win32":
-      await handleWindowsCleanup();
+      await handleWindowsCleanup(showDiagnostics);
       break;
     case "darwin":
-      await handleMacosCleanup();
+      await handleMacosCleanup(showDiagnostics);
       break;
   }
 
@@ -100,7 +107,7 @@ process.on("unhandledRejection", (reason) => {
   }
 })();
 
-async function handleAgentBravoCleanup() {
+async function handleAgentBravoCleanup(showDiagnostics: boolean) {
   // Non-usr-merged distros (e.g. Debian bullseye) only have /bin/echo.
   const echoBin = fs.existsSync("/usr/bin/echo") ? "/usr/bin/echo" : "/bin/echo";
   cp.execFileSync(echoBin, ["step_policy_jobend"]);
@@ -116,10 +123,12 @@ async function handleAgentBravoCleanup() {
       }
       await sleep(1000);
     } else {
-      console.log(fs.readFileSync(doneFile, "utf-8"));
+      if (showDiagnostics) console.log(fs.readFileSync(doneFile, "utf-8"));
       break;
     }
   }
+
+  if (!showDiagnostics) return;
 
   const log = "/home/agent/agent.log";
   if (fs.existsSync(log)) {
@@ -134,7 +143,7 @@ async function handleAgentBravoCleanup() {
   }
 }
 
-async function handleLinuxCleanup() {
+async function handleLinuxCleanup(showDiagnostics: boolean) {
 
   // If Pre-step crashed before installing the agent, /home/agent doesn't exist;
   // bail out instead of throwing ENOENT on the writeFileSync below.
@@ -171,6 +180,8 @@ async function handleLinuxCleanup() {
       break;
     }
   }
+
+  if (!showDiagnostics) return;
 
   const log = "/home/agent/agent.log";
   if (fs.existsSync(log)) {
@@ -213,7 +224,7 @@ async function handleLinuxCleanup() {
   }
 }
 
-async function handleMacosCleanup() {
+async function handleMacosCleanup(showDiagnostics: boolean) {
   const post_event = "/opt/step-security/post_event.json";
 
   // If Pre-step crashed before installing the agent, /opt/step-security doesn't
@@ -251,6 +262,8 @@ async function handleMacosCleanup() {
     }
   }
 
+  if (!showDiagnostics) return;
+
   let macAgentLog = "/opt/step-security/agent.log";
   if (fs.existsSync(macAgentLog)) {
     console.log("macAgentLog:");
@@ -277,7 +290,7 @@ async function handleMacosCleanup() {
   }
 }
 
-async function handleWindowsCleanup() {
+async function handleWindowsCleanup(showDiagnostics: boolean) {
   // windows cleanup
   const agentDir = process.env.STATE_agentDir || "C:\\agent";
   const postEventFile = path.join(agentDir, "post_event.json");
@@ -382,6 +395,8 @@ async function handleWindowsCleanup() {
   } catch (error) {
     console.log("warning: error stopping agent process:", error.message);
   }
+
+  if (!showDiagnostics) return;
 
   const log = path.join(agentDir, "agent.log");
   if (fs.existsSync(log)) {
