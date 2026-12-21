@@ -149,6 +149,9 @@ export function mergeConfigs(
   if (remoteConfig.egress_policy !== undefined) {
     localConfig.egress_policy = remoteConfig.egress_policy;
   }
+  if (remoteConfig.path_rules) {
+    localConfig.path_rules = remoteConfig.path_rules;
+  }
 
   return localConfig;
 }

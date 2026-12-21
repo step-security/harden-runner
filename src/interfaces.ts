@@ -1,3 +1,5 @@
+import { PathRules } from "./path-rules";
+
 export interface Configuration {
   repo: string;
   run_id: string;
@@ -22,6 +24,8 @@ export interface Configuration {
   customer?: string;
   server_name?: string;
   is_ghes: boolean;
+  // the Policy Store's path rules, passed to the agent as is
+  path_rules?: PathRules;
 }
 
 export interface PolicyResponse {
@@ -36,6 +40,7 @@ export interface PolicyResponse {
   egress_policy?: string;
   policy_name?: string;
   secure_registry?: { enabled?: boolean };
+  path_rules?: PathRules;
 }
 
 // policy is null when no policy with egress rules applies.

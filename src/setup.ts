@@ -38,6 +38,7 @@ import {
   STEPSECURITY_WEB_URL,
 } from "./configs";
 import { isGithubHosted, isTLSEnabled } from "./tls-inspect";
+import { waitForPathRules } from "./path-rules";
 import {
   installAgent,
   installAgentBravo,
@@ -600,6 +601,7 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
     let statusFile = "";
     let logFile = "";
     let agentInstalled = false;
+    let isTLS = false;
 
     // Start the diagnostics-only lookup without delaying macOS/Windows installation.
     const postTLSStatus = needsPostTLSStatus && !confg.deploy_on_self_hosted_vm && process.platform !== "linux"
@@ -614,7 +616,7 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
         cp.execSync("sudo mkdir -p /home/agent");
         chownForFolder(getRunnerUser(), "/home/agent");
 
-        let isTLS = await isTLSEnabled(context.repo.owner);
+        isTLS = await isTLSEnabled(context.repo.owner);
         agentInstalled = await installAgent(isTLS, configStr);
 
         break;
@@ -660,6 +662,12 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
           console.log(content);
           break;
         }
+      }
+      // only the enterprise (TLS) agent enforces path rules
+      if (process.platform === "linux" && isTLS) {
+        await waitForPathRules(confg.path_rules, correlation_id);
+      } else if (confg.path_rules) {
+        core.info("Path rules are supported on the enterprise tier on Linux only. Ignoring them for this run.");
       }
     }
   } catch (error) {

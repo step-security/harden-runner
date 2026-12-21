@@ -85518,6 +85518,9 @@ function mergeConfigs(localConfig, remoteConfig) {
     if (remoteConfig.egress_policy !== undefined) {
         localConfig.egress_policy = remoteConfig.egress_policy;
     }
+    if (remoteConfig.path_rules) {
+        localConfig.path_rules = remoteConfig.path_rules;
+    }
     return localConfig;
 }
 // Merges a policy fetched by name. Only an empty egress mode from a policy that
@@ -85695,6 +85698,108 @@ function isTLSEnabled(owner) {
 function isGithubHosted() {
     const runnerEnvironment = process.env.RUNNER_ENVIRONMENT || "";
     return runnerEnvironment === "github-hosted";
+}
+
+;// CONCATENATED MODULE: ./src/path-rules.ts
+var path_rules_awaiter = (undefined && undefined.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+
+
+// Path rules: which HTTPS methods and paths a job may use on listed hosts,
+// enforced by the agent. On GitHub-hosted runners the Policy Store's rules
+// reach the agent through agent.json; it applies them in the background once
+// HTTPS monitoring runs and writes path_rules.status. In block mode
+// harden-runner waits for that file, so the job's next step does not run
+// before the rules are in force. A timeout or an agent error does not fail
+// the job: it continues with a warning.
+const PATH_RULES_STATUS_FILE = "/home/agent/path_rules.status";
+const PATH_RULES_WAIT_TIMEOUT_MS = 30000;
+const PATH_RULES_POLL_INTERVAL_MS = 250;
+const DEFAULT_OPTIONS = {
+    statusFile: PATH_RULES_STATUS_FILE,
+    timeoutMs: PATH_RULES_WAIT_TIMEOUT_MS,
+    pollIntervalMs: PATH_RULES_POLL_INTERVAL_MS,
+};
+const ANNOTATION_TITLE = "StepSecurity path rules";
+// waitForPathRules waits, in block mode, until the agent reports this job's
+// path rules (the status file carrying correlationId). Audit mode does not
+// wait: nothing is refused there.
+function waitForPathRules(rules_1, correlationId_1) {
+    return path_rules_awaiter(this, arguments, void 0, function* (rules, correlationId, options = DEFAULT_OPTIONS) {
+        if ((rules === null || rules === void 0 ? void 0 : rules.mode) !== "block") {
+            if ((rules === null || rules === void 0 ? void 0 : rules.mode) === "audit") {
+                lib_core.info("Path rules are in audit mode; not waiting for them");
+            }
+            return "skipped";
+        }
+        lib_core.info("Path rules are in block mode, waiting for the agent to apply them...");
+        const start = Date.now();
+        while (true) {
+            const status = readStatus(options.statusFile, correlationId);
+            if (status) {
+                return reportStatus(status);
+            }
+            const elapsedMs = Date.now() - start;
+            if (elapsedMs >= options.timeoutMs) {
+                const seconds = Math.round(options.timeoutMs / 1000);
+                lib_core.warning(`The agent did not confirm the path rules within ${seconds}s. The job continues; requests in its next steps may not be checked.`, { title: ANNOTATION_TITLE });
+                return "timeout";
+            }
+            yield new Promise((resolve) => setTimeout(resolve, Math.min(options.pollIntervalMs, options.timeoutMs - elapsedMs)));
+        }
+    });
+}
+// readStatus returns the status the agent wrote for this job, or null when
+// there is none yet. A status of another job (a stale file) is ignored.
+function readStatus(statusFile, correlationId) {
+    let raw;
+    try {
+        raw = JSON.parse(external_fs_.readFileSync(statusFile, "utf-8"));
+    }
+    catch (_a) {
+        return null;
+    }
+    if (!raw || typeof raw !== "object") {
+        return null;
+    }
+    const status = {
+        correlationId: stringField(raw.correlation_id),
+        hash: stringField(raw.hash),
+        modeEffective: stringField(raw.mode_effective),
+        hosts: typeof raw.hosts === "number" ? raw.hosts : 0,
+        error: stringField(raw.error),
+    };
+    return status.correlationId === correlationId ? status : null;
+}
+function reportStatus(status) {
+    if (status.error) {
+        lib_core.warning(`Path rules were not applied: ${status.error}. The job runs without them.`, {
+            title: ANNOTATION_TITLE,
+        });
+        return "failed";
+    }
+    if (status.modeEffective === "block") {
+        lib_core.info(`Path rules applied: block mode, ${status.hosts} hosts (${status.hash})`);
+        return "applied";
+    }
+    if (status.modeEffective === "audit") {
+        lib_core.warning("This runner's kernel cannot refuse requests, so path rules run in audit mode: requests they block are reported, not refused.", { title: ANNOTATION_TITLE });
+        return "not_enforced";
+    }
+    lib_core.warning("Path rules were not applied. The job runs without them.", {
+        title: ANNOTATION_TITLE,
+    });
+    return "failed";
+}
+function stringField(value) {
+    return typeof value === "string" ? value : "";
 }
 
 // EXTERNAL MODULE: ./node_modules/@actions/tool-cache/lib/tool-cache.js
@@ -86671,6 +86776,7 @@ var _a;
 
 
 
+
 // Node 22+ terminates the process on unhandled promise rejections by default.
 // Third-party libraries used during Pre-step (notably @actions/cache's tar +
 // upload streams under concurrent matrix runs) can emit background rejections
@@ -87127,6 +87233,7 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
         let statusFile = "";
         let logFile = "";
         let agentInstalled = false;
+        let isTLS = false;
         // Start the diagnostics-only lookup without delaying macOS/Windows installation.
         const postTLSStatus = needsPostTLSStatus && !confg.deploy_on_self_hosted_vm && process.platform !== "linux"
             ? recordTLSForPost(github.context.repo.owner)
@@ -87137,7 +87244,7 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                 logFile = "/home/agent/agent.log";
                 external_child_process_.execSync("sudo mkdir -p /home/agent");
                 chownForFolder(getRunnerUser(), "/home/agent");
-                let isTLS = yield isTLSEnabled(github.context.repo.owner);
+                isTLS = yield isTLSEnabled(github.context.repo.owner);
                 agentInstalled = yield installAgent(isTLS, configStr);
                 break;
             case "win32":
@@ -87177,6 +87284,13 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                     console.log(content);
                     break;
                 }
+            }
+            // only the enterprise (TLS) agent enforces path rules
+            if (process.platform === "linux" && isTLS) {
+                yield waitForPathRules(confg.path_rules, correlation_id);
+            }
+            else if (confg.path_rules) {
+                lib_core.info("Path rules are supported on the enterprise tier on Linux only. Ignoring them for this run.");
             }
         }
     }
