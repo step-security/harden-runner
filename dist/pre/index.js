@@ -85475,7 +85475,8 @@ function fetchPolicyFromStore(owner, repo, apiKey, workflow, runId, correlationI
         }
         const secureRegistry = secureRegistryEnabled(result);
         const policyName = (result === null || result === void 0 ? void 0 : result.policy_name) || "";
-        if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0))) {
+        // An empty policy means none is attached; path rules alone make it a policy.
+        if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0) && !result.path_rules)) {
             return { policy: null, secureRegistry, policyName };
         }
         return { policy: result, secureRegistry, policyName };
@@ -85530,6 +85531,20 @@ function mergeNamedPolicy(localConfig, policy) {
     const config = mergeConfigs(localConfig, policy);
     const egressFallback = secureRegistryEnabled(policy) &&
         policy.egress_policy === "" &&
+        !((_a = policy.allowed_endpoints) === null || _a === void 0 ? void 0 : _a.length) &&
+        !((_b = policy.denied_endpoints) === null || _b === void 0 ? void 0 : _b.length);
+    if (egressFallback) {
+        config.egress_policy = "audit";
+    }
+    return { config, egressFallback };
+}
+// Merges a Policy Store policy. Only a policy that sets path rules but no
+// egress mode or endpoint lists runs egress in audit mode.
+function mergeStorePolicy(localConfig, policy) {
+    var _a, _b;
+    const config = mergeConfigs(localConfig, policy);
+    const egressFallback = !!policy.path_rules &&
+        !policy.egress_policy &&
         !((_a = policy.allowed_endpoints) === null || _a === void 0 ? void 0 : _a.length) &&
         !((_b = policy.denied_endpoints) === null || _b === void 0 ? void 0 : _b.length);
     if (egressFallback) {
@@ -86945,7 +86960,11 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                     const result = stored.policy;
                     if (result !== null) {
                         lib_core.info(`Policy found: ${result.policy_name || "unnamed"}`);
-                        confg = mergeConfigs(confg, result);
+                        const merged = mergeStorePolicy(confg, result);
+                        confg = merged.config;
+                        if (merged.egressFallback) {
+                            lib_core.info("The policy sets no egress mode. Defaulting to audit mode.");
+                        }
                     }
                     else if (stored.secureRegistry) {
                         lib_core.info(`Policy found: ${stored.policyName || "unnamed"}. It sets no egress rules. Defaulting to audit mode.`);

@@ -96,7 +96,8 @@ export async function fetchPolicyFromStore(
 
   const secureRegistry = secureRegistryEnabled(result);
   const policyName = result?.policy_name || "";
-  if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0))) {
+  // An empty policy means none is attached; path rules alone make it a policy.
+  if (!result || (!result.egress_policy && (!result.allowed_endpoints || result.allowed_endpoints.length === 0) && !result.path_rules)) {
     return { policy: null, secureRegistry, policyName };
   }
 
@@ -166,6 +167,24 @@ export function mergeNamedPolicy(
   const egressFallback =
     secureRegistryEnabled(policy) &&
     policy.egress_policy === "" &&
+    !policy.allowed_endpoints?.length &&
+    !policy.denied_endpoints?.length;
+  if (egressFallback) {
+    config.egress_policy = "audit";
+  }
+  return { config, egressFallback };
+}
+
+// Merges a Policy Store policy. Only a policy that sets path rules but no
+// egress mode or endpoint lists runs egress in audit mode.
+export function mergeStorePolicy(
+  localConfig: Configuration,
+  policy: PolicyResponse
+): { config: Configuration; egressFallback: boolean } {
+  const config = mergeConfigs(localConfig, policy);
+  const egressFallback =
+    !!policy.path_rules &&
+    !policy.egress_policy &&
     !policy.allowed_endpoints?.length &&
     !policy.denied_endpoints?.length;
   if (egressFallback) {

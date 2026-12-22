@@ -19,7 +19,7 @@ import {
   fetchPolicy,
   fetchPolicyFromStore,
   includeGHESServerEndpoint,
-  mergeConfigs,
+  mergeStorePolicy,
   mergeNamedPolicy,
   secureRegistryEnabled,
 } from "./policy-utils";
@@ -249,7 +249,11 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
           const result: PolicyResponse | null = stored.policy;
           if (result !== null) {
             core.info(`Policy found: ${result.policy_name || "unnamed"}`);
-            confg = mergeConfigs(confg, result);
+            const merged = mergeStorePolicy(confg, result);
+            confg = merged.config;
+            if (merged.egressFallback) {
+              core.info("The policy sets no egress mode. Defaulting to audit mode.");
+            }
           } else if (stored.secureRegistry) {
             core.info(
               `Policy found: ${stored.policyName || "unnamed"}. It sets no egress rules. Defaulting to audit mode.`
