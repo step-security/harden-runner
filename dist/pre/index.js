@@ -85524,12 +85524,13 @@ function mergeConfigs(localConfig, remoteConfig) {
     }
     return localConfig;
 }
-// Merges a policy fetched by name. Only an empty egress mode from a policy that
-// enables secure-registry and sets no endpoint lists is replaced with audit.
+// Merges a policy fetched by name. An empty egress mode is replaced with audit
+// only when the policy sets no endpoint lists and enables secure-registry or
+// sets path rules.
 function mergeNamedPolicy(localConfig, policy) {
     var _a, _b;
     const config = mergeConfigs(localConfig, policy);
-    const egressFallback = secureRegistryEnabled(policy) &&
+    const egressFallback = (secureRegistryEnabled(policy) || !!policy.path_rules) &&
         policy.egress_policy === "" &&
         !((_a = policy.allowed_endpoints) === null || _a === void 0 ? void 0 : _a.length) &&
         !((_b = policy.denied_endpoints) === null || _b === void 0 ? void 0 : _b.length);
@@ -87277,6 +87278,9 @@ const needsPostTLSStatus = isPublicRepository((_a = github.context.payload) === 
                 const installed = yield installWithTLSStatus(installMacosAgent(configStr), postTLSStatus);
                 if (!installed) {
                     lib_core.warning("😭 macos agent installation failed");
+                }
+                if (confg.path_rules) {
+                    lib_core.info("Path rules are supported on the enterprise tier on Linux only. Ignoring them for this run.");
                 }
                 return; // early return
             default:

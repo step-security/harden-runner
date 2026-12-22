@@ -687,3 +687,26 @@ test("mergeStorePolicy: a policy without path rules is merged as before", () => 
   expect(config.egress_policy).toBe("block");
   expect(config.path_rules).toBeUndefined();
 });
+
+test("mergeNamedPolicy: a named policy with only path rules defaults egress to audit", () => {
+  const local = { egress_policy: "block", allowed_endpoints: "", denied_endpoints: "" } as any;
+  const { config, egressFallback } = mergeNamedPolicy(local, {
+    allowed_endpoints: [],
+    egress_policy: "",
+    path_rules: pathRulesOnly,
+  } as any);
+  expect(egressFallback).toBe(true);
+  expect(config.egress_policy).toBe("audit");
+  expect(config.path_rules).toEqual(pathRulesOnly);
+});
+
+test("mergeNamedPolicy: path rules with an egress mode keep that mode", () => {
+  const local = { egress_policy: "audit", allowed_endpoints: "", denied_endpoints: "" } as any;
+  const { config, egressFallback } = mergeNamedPolicy(local, {
+    allowed_endpoints: [],
+    egress_policy: "block",
+    path_rules: pathRulesOnly,
+  } as any);
+  expect(egressFallback).toBe(false);
+  expect(config.egress_policy).toBe("block");
+});

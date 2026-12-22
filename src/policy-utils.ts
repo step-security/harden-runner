@@ -157,15 +157,16 @@ export function mergeConfigs(
   return localConfig;
 }
 
-// Merges a policy fetched by name. Only an empty egress mode from a policy that
-// enables secure-registry and sets no endpoint lists is replaced with audit.
+// Merges a policy fetched by name. An empty egress mode is replaced with audit
+// only when the policy sets no endpoint lists and enables secure-registry or
+// sets path rules.
 export function mergeNamedPolicy(
   localConfig: Configuration,
   policy: PolicyResponse
 ): { config: Configuration; egressFallback: boolean } {
   const config = mergeConfigs(localConfig, policy);
   const egressFallback =
-    secureRegistryEnabled(policy) &&
+    (secureRegistryEnabled(policy) || !!policy.path_rules) &&
     policy.egress_policy === "" &&
     !policy.allowed_endpoints?.length &&
     !policy.denied_endpoints?.length;

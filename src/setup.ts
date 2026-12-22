@@ -638,6 +638,9 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
         if (!installed) {
           core.warning("😭 macos agent installation failed");
         }
+        if (confg.path_rules) {
+          core.info("Path rules are supported on the enterprise tier on Linux only. Ignoring them for this run.");
+        }
         return; // early return
       default:
         throw new Error(
