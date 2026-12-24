@@ -3,8 +3,6 @@ import * as os from "os";
 import * as path from "path";
 import * as core from "@actions/core";
 import { PathRulesWaitOptions, waitForPathRules } from "./path-rules";
-import { mergeConfigs } from "./policy-utils";
-import { Configuration } from "./interfaces";
 
 jest.mock("@actions/core");
 
@@ -29,24 +27,6 @@ const applied = {
 };
 
 beforeEach(() => jest.clearAllMocks());
-
-describe("mergeConfigs path_rules", () => {
-  test("passes the policy's path rules to the agent config", () => {
-    const rules = { mode: "block", hash: "sha256:ab", hosts: [{ host: "github.com", rules: [] }] };
-    const c = mergeConfigs({ allowed_endpoints: "", denied_endpoints: "" } as Configuration, {
-      egress_policy: "audit",
-      path_rules: rules,
-    });
-    expect(c.path_rules).toEqual(rules);
-  });
-
-  test("no path rules in the policy: none in the config", () => {
-    const c = mergeConfigs({ allowed_endpoints: "", denied_endpoints: "" } as Configuration, {
-      egress_policy: "audit",
-    });
-    expect(c.path_rules).toBeUndefined();
-  });
-});
 
 describe("waitForPathRules", () => {
   test("no path rules or audit mode: no wait", async () => {

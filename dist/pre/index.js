@@ -85728,13 +85728,9 @@ var path_rules_awaiter = (undefined && undefined.__awaiter) || function (thisArg
 };
 
 
-// Path rules: which HTTPS methods and paths a job may use on listed hosts,
-// enforced by the agent. On GitHub-hosted runners the Policy Store's rules
-// reach the agent through agent.json; it applies them in the background once
-// HTTPS monitoring runs and writes path_rules.status. In block mode
-// harden-runner waits for that file, so the job's next step does not run
-// before the rules are in force. A timeout or an agent error does not fail
-// the job: it continues with a warning.
+// In block mode harden-runner waits until the agent has applied the policy's
+// path rules and written this file, so the next step does not run without them.
+// A timeout or an agent error does not fail the job: it continues with a warning.
 const PATH_RULES_STATUS_FILE = "/home/agent/path_rules.status";
 const PATH_RULES_WAIT_TIMEOUT_MS = 30000;
 const PATH_RULES_POLL_INTERVAL_MS = 250;
@@ -85744,9 +85740,7 @@ const DEFAULT_OPTIONS = {
     pollIntervalMs: PATH_RULES_POLL_INTERVAL_MS,
 };
 const ANNOTATION_TITLE = "StepSecurity path rules";
-// waitForPathRules waits, in block mode, until the agent reports this job's
-// path rules (the status file carrying correlationId). Audit mode does not
-// wait: nothing is refused there.
+// Audit mode does not wait: nothing is refused there.
 function waitForPathRules(rules_1, correlationId_1) {
     return path_rules_awaiter(this, arguments, void 0, function* (rules, correlationId, options = DEFAULT_OPTIONS) {
         if ((rules === null || rules === void 0 ? void 0 : rules.mode) !== "block") {

@@ -641,7 +641,7 @@ test("mergeNamedPolicy keeps endpoints the job set as inputs", () => {
 
 const pathRulesOnly = {
   mode: "block",
-  hosts: [{ host: "github.com", allow: [{ methods: ["POST"], path_prefix: "/step-security/" }] }],
+  hosts: [{ host: "github.com", case_sensitive: false, rules: [{ methods: ["POST"], path: "/example-org/", action: "allow" }] }],
 };
 
 test("fetchPolicyFromStore keeps a policy that only sets path rules", async () => {
