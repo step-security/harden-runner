@@ -4,6 +4,7 @@ import {
   includeGHESServerEndpoint,
   mergeConfigs,
   mergeNamedPolicy,
+  mergeStorePolicy,
 } from "./policy-utils";
 import { Configuration, PolicyResponse } from "./interfaces";
 import { STEPSECURITY_API_URL } from "./configs";
@@ -634,4 +635,78 @@ test("mergeNamedPolicy keeps endpoints the job set as inputs", () => {
   const { config, egressFallback } = mergeNamedPolicy(job, { ...SR, egress_policy: "", allowed_endpoints: [] });
   expect(egressFallback).toBe(true);
   expect(config).toStrictEqual({ ...jobConfig(), allowed_endpoints: "github.com:443", egress_policy: "audit" });
+});
+
+// ==================== path rules from the Policy Store ====================
+
+const pathRulesOnly = {
+  mode: "block",
+  hosts: [{ host: "github.com", case_sensitive: false, rules: [{ methods: ["POST"], path: "/example-org/", action: "allow" }] }],
+};
+
+test("fetchPolicyFromStore keeps a policy that only sets path rules", async () => {
+  const response = { allowed_endpoints: [], egress_policy: "", policy_name: "paths", path_rules: pathRulesOnly };
+  mockFetch(async () => jsonResponse(200, response));
+
+  const result = await fetchPolicyFromStore("test-owner", "test-repo", "my-api-key", "ci.yml", "12345", "abc-def");
+  expect(result).toEqual({ policy: response, secureRegistry: false, policyName: "paths" });
+});
+
+test("mergeStorePolicy: path rules only pass the rules and default egress to audit", () => {
+  const local = { egress_policy: "block", allowed_endpoints: "", denied_endpoints: "" } as any;
+  const { config, egressFallback } = mergeStorePolicy(local, {
+    allowed_endpoints: [],
+    egress_policy: "",
+    path_rules: pathRulesOnly,
+  } as any);
+  expect(egressFallback).toBe(true);
+  expect(config.egress_policy).toBe("audit");
+  expect(config.path_rules).toEqual(pathRulesOnly);
+});
+
+test("mergeStorePolicy: path rules with an egress mode keep that mode", () => {
+  const local = { egress_policy: "audit", allowed_endpoints: "", denied_endpoints: "" } as any;
+  const { config, egressFallback } = mergeStorePolicy(local, {
+    allowed_endpoints: ["github.com:443"],
+    egress_policy: "block",
+    path_rules: pathRulesOnly,
+  } as any);
+  expect(egressFallback).toBe(false);
+  expect(config.egress_policy).toBe("block");
+  expect(config.allowed_endpoints).toBe("github.com:443");
+  expect(config.path_rules).toEqual(pathRulesOnly);
+});
+
+test("mergeStorePolicy: a policy without path rules is merged as before", () => {
+  const local = { egress_policy: "audit", allowed_endpoints: "", denied_endpoints: "" } as any;
+  const { config, egressFallback } = mergeStorePolicy(local, {
+    allowed_endpoints: ["github.com:443"],
+    egress_policy: "block",
+  } as any);
+  expect(egressFallback).toBe(false);
+  expect(config.egress_policy).toBe("block");
+  expect(config.path_rules).toBeUndefined();
+});
+
+test("mergeNamedPolicy: a named policy with only path rules defaults egress to audit", () => {
+  const local = { egress_policy: "block", allowed_endpoints: "", denied_endpoints: "" } as any;
+  const { config, egressFallback } = mergeNamedPolicy(local, {
+    allowed_endpoints: [],
+    egress_policy: "",
+    path_rules: pathRulesOnly,
+  } as any);
+  expect(egressFallback).toBe(true);
+  expect(config.egress_policy).toBe("audit");
+  expect(config.path_rules).toEqual(pathRulesOnly);
+});
+
+test("mergeNamedPolicy: path rules with an egress mode keep that mode", () => {
+  const local = { egress_policy: "audit", allowed_endpoints: "", denied_endpoints: "" } as any;
+  const { config, egressFallback } = mergeNamedPolicy(local, {
+    allowed_endpoints: [],
+    egress_policy: "block",
+    path_rules: pathRulesOnly,
+  } as any);
+  expect(egressFallback).toBe(false);
+  expect(config.egress_policy).toBe("block");
 });

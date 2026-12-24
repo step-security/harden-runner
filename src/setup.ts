@@ -19,7 +19,7 @@ import {
   fetchPolicy,
   fetchPolicyFromStore,
   includeGHESServerEndpoint,
-  mergeConfigs,
+  mergeStorePolicy,
   mergeNamedPolicy,
   secureRegistryEnabled,
 } from "./policy-utils";
@@ -38,6 +38,7 @@ import {
   STEPSECURITY_WEB_URL,
 } from "./configs";
 import { isGithubHosted, isTLSEnabled } from "./tls-inspect";
+import { waitForPathRules } from "./path-rules";
 import {
   installAgent,
   installAgentBravo,
@@ -248,7 +249,11 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
           const result: PolicyResponse | null = stored.policy;
           if (result !== null) {
             core.info(`Policy found: ${result.policy_name || "unnamed"}`);
-            confg = mergeConfigs(confg, result);
+            const merged = mergeStorePolicy(confg, result);
+            confg = merged.config;
+            if (merged.egressFallback) {
+              core.info("The policy sets no egress mode. Defaulting to audit mode.");
+            }
           } else if (stored.secureRegistry) {
             core.info(
               `Policy found: ${stored.policyName || "unnamed"}. It sets no egress rules. Defaulting to audit mode.`
@@ -600,6 +605,7 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
     let statusFile = "";
     let logFile = "";
     let agentInstalled = false;
+    let isTLS = false;
 
     // Start the diagnostics-only lookup without delaying macOS/Windows installation.
     const postTLSStatus = needsPostTLSStatus && !confg.deploy_on_self_hosted_vm && process.platform !== "linux"
@@ -614,7 +620,7 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
         cp.execSync("sudo mkdir -p /home/agent");
         chownForFolder(getRunnerUser(), "/home/agent");
 
-        let isTLS = await isTLSEnabled(context.repo.owner);
+        isTLS = await isTLSEnabled(context.repo.owner);
         agentInstalled = await installAgent(isTLS, configStr);
 
         break;
@@ -631,6 +637,9 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
         const installed = await installWithTLSStatus(installMacosAgent(configStr), postTLSStatus);
         if (!installed) {
           core.warning("😭 macos agent installation failed");
+        }
+        if (confg.path_rules) {
+          core.info("Path rules are supported on the enterprise tier on Linux only. Ignoring them for this run.");
         }
         return; // early return
       default:
@@ -660,6 +669,12 @@ const needsPostTLSStatus = common.isPublicRepository(context.payload?.repository
           console.log(content);
           break;
         }
+      }
+      // only the enterprise (TLS) agent enforces path rules
+      if (process.platform === "linux" && isTLS) {
+        await waitForPathRules(confg.path_rules, correlation_id);
+      } else if (confg.path_rules) {
+        core.info("Path rules are supported on the enterprise tier on Linux only. Ignoring them for this run.");
       }
     }
   } catch (error) {
